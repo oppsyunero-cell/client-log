@@ -110,10 +110,10 @@ const pastSessions = (sessions, today) => sessions.filter((w) => w.date <= today
 const newestFirst = (a, b) => (a.date === b.date ? (b.createdAt || 0) - (a.createdAt || 0) : (a.date < b.date ? 1 : -1));
 
 // Every exercise this client has logged: [{ key, name, count (sessions), lastDate }], sorted by name.
-// `name` is the spelling used most recently.
-export function loggedExercises(sessions) {
+// `name` is the spelling used most recently. Future-dated sessions haven't happened yet, so they're left out.
+export function loggedExercises(sessions, today = todayStr()) {
   const map = new Map();
-  for (const w of [...sessions].sort(newestFirst)) {
+  for (const w of pastSessions(sessions, today).sort(newestFirst)) {
     const inThisSession = new Set(); // count each session once per exercise
     for (const e of w.exercises) {
       const key = exerciseKey(e.name);
@@ -137,12 +137,12 @@ export function lastDone(sessions, name, today = todayStr()) {
   return best;
 }
 
-// This exercise in every session, newest first: [{ sessionId, date, unit, sets }].
+// This exercise in every session up to today, newest first: [{ sessionId, date, unit, sets }].
 // If an exercise appears twice in one session, its sets are joined together.
-export function exerciseHistory(sessions, name) {
+export function exerciseHistory(sessions, name, today = todayStr()) {
   const key = exerciseKey(name);
   const out = [];
-  for (const w of [...sessions].sort(newestFirst)) {
+  for (const w of pastSessions(sessions, today).sort(newestFirst)) {
     const matches = w.exercises.filter((e) => exerciseKey(e.name) === key);
     if (matches.length) out.push({ sessionId: w.id, date: w.date, unit: w.unit, sets: matches.flatMap((e) => e.sets) });
   }

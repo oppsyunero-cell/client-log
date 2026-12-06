@@ -1571,10 +1571,10 @@ async function restoreSnapshot(id) {
   const list = await listAutoSnapshots();
   const sn = list.find((x) => x.id === id);
   if (!sn) { toast('That snapshot no longer exists'); return; }
-  const [cc, wc, bc] = await Promise.all([db.count('clients'), db.count('workouts'), db.count('bodyweights')]);
+  const [cc, wc, bc, pc] = await Promise.all([db.count('clients'), db.count('workouts'), db.count('bodyweights'), db.count('plans')]);
   const ok = await confirmDialog('Restore this snapshot?',
     `<p>Snapshot from <strong>${esc(formatDateTime(sn.createdAt))}</strong> (${esc(sn.reason || '')}): ${plural(sn.counts.clients, 'client')}, ${plural(sn.counts.workouts, 'session')}, ${plural(sn.counts.plans, 'workout')}, ${sn.counts.bodyweights} body-weight entries.</p>
-     <p>This will <strong>replace everything</strong> currently in the app (${plural(cc, 'client')}, ${plural(wc, 'session')}, ${bc} body-weight entries).</p>
+     <p>This will <strong>replace everything</strong> currently in the app (${plural(cc, 'client')}, ${plural(wc, 'session')}, ${plural(pc, 'workout')}, ${bc} body-weight entries).</p>
      <p>Your current data is saved first. If you change your mind, use <strong>Undo last restore</strong>.</p>`,
     'Replace and restore', true);
   if (!ok) return;
@@ -1608,11 +1608,11 @@ async function importBackup(input) {
       <ul>${v.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>`);
     return;
   }
-  const [cc, wc, bc] = await Promise.all([db.count('clients'), db.count('workouts'), db.count('bodyweights')]);
+  const [cc, wc, bc, pc] = await Promise.all([db.count('clients'), db.count('workouts'), db.count('bodyweights'), db.count('plans')]);
   const when = v.exportedAt ? formatDateTime(v.exportedAt) : 'an unknown date';
   const ok = await confirmDialog('Restore this backup?',
     `<p>Backup from <strong>${esc(when)}</strong>: ${plural(v.counts.clients, 'client')}, ${plural(v.counts.workouts, 'session')}, ${plural(v.counts.plans, 'workout')}, ${v.counts.bodyweights} body-weight entries.</p>
-     <p>This will <strong>replace everything</strong> currently on this phone (${plural(cc, 'client')}, ${plural(wc, 'session')}, ${bc} body-weight entries).</p>
+     <p>This will <strong>replace everything</strong> currently on this phone (${plural(cc, 'client')}, ${plural(wc, 'session')}, ${plural(pc, 'workout')}, ${bc} body-weight entries).</p>
      <p>Your current data is saved first. If you change your mind, use <strong>Undo last restore</strong> in Settings.</p>`,
     'Replace and restore', true);
   if (!ok) return;

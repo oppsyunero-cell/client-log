@@ -668,10 +668,14 @@ await test('All exercises and exercise history: newest first, grouped by name', 
     S('a', '2026-11-20', 'kg', [{ name: 'squat', sets: [{ reps: 5, weight: 100 }] }]),
     S('b', '2026-12-01', 'kg', [{ name: 'Squat', sets: [{ reps: 5, weight: 105 }] }, { name: 'Row', sets: [] }, { name: 'Squat', sets: [{ reps: 3, weight: 110 }] }]),
   ];
-  const list = loggedExercises(sessions);
+  const list = loggedExercises(sessions, '2026-12-06');
   assertEqual(list.map((x) => [x.name, x.count, x.lastDate]), [['Row', 1, '2026-12-01'], ['Squat', 2, '2026-12-01']], 'latest spelling, counts');
-  const h = exerciseHistory(sessions, 'SQUAT');
+  const h = exerciseHistory(sessions, 'SQUAT', '2026-12-06');
   assertEqual(h.map((x) => [x.sessionId, x.sets.length]), [['b', 2], ['a', 1]], 'newest first, both entries in one session joined');
+  const withFuture = [...sessions, S('f', '2026-12-25', 'kg', [{ name: 'Squat', sets: [{ reps: 1, weight: 200 }] }, { name: 'Sprint', sets: [] }])];
+  assertEqual(exerciseHistory(withFuture, 'Squat', '2026-12-06').map((x) => x.sessionId), ['b', 'a'], 'future session not in history');
+  assert(!loggedExercises(withFuture, '2026-12-06').some((x) => x.name === 'Sprint'), 'future-only exercise not listed');
+  assert(loggedExercises(withFuture, '2026-12-06').find((x) => x.name === 'Squat').count === 2, 'future session not counted');
 });
 
 await test('Compared to previous: sets, reps, volume, weight per rep with change and %', () => {
