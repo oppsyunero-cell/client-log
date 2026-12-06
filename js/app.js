@@ -133,8 +133,20 @@ function trainingNow(now = Date.now()) {
   return !!(rest && !rest.done) || (state.lastSetAt != null && now - state.lastSetAt < QUIET_AFTER_SET);
 }
 
+// Held back on the Clients screen while training: look again when the quiet time is over.
+let backupRecheck = null;
+function recheckBackupLater() {
+  clearTimeout(backupRecheck);
+  const now = Date.now();
+  const until = Math.max(state.lastSetAt != null ? state.lastSetAt + QUIET_AFTER_SET : 0, rest && !rest.done ? rest.endsAt : 0);
+  backupRecheck = setTimeout(() => {
+    if (main.querySelector('#client-list')) maybeBackupPrompt('clients').catch((err) => console.error(err));
+  }, Math.max(1000, until - now + 1000));
+}
+
 // where: 'open' (app opened or brought back), 'clients' (Clients screen shown), 'change' (10th change)
 async function maybeBackupPrompt(where) {
+  if (where === 'clients' && trainingNow()) { recheckBackupLater(); return; }
   if (backupPromptOpen || trainingNow()) return;
   if (where === 'clients' && !startedUp) return;
   if (where === 'open' && state.lastSetAt != null && Date.now() - state.lastSetAt < QUIET_ON_OPEN) return;
