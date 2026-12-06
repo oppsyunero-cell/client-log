@@ -744,6 +744,13 @@ await test('Typo check: more than 3× or less than 1/3 of last time is flagged',
   assert(unusualSets([{ name: 'Squat', sets: [{ reps: null, weight: 0 }] }], 'kg', sessions, at).length === 0, 'empty or zero not compared');
   assert(previousSets(sessions, 'Squat', { date: '2026-11-20', excludeId: 'a' }) === null, 'editing a session never compares it with itself');
   assert(previousSets(sessions, 'Squat', { date: '2026-11-01' }) === null, 'later sessions are not "last time"');
+  const sameDay = [
+    S('m', '2026-12-06', 'kg', [{ name: 'Row', sets: [{ reps: 10, weight: 30 }] }], 100),
+    S('e', '2026-12-06', 'kg', [{ name: 'Row', sets: [{ reps: 10, weight: 90 }] }], 200),
+  ];
+  assert(previousSets(sameDay, 'Row', { date: '2026-12-06', excludeId: 'm', createdAt: 100 }) === null, 'editing the morning session: the evening one is not "last time"');
+  assert(previousSets(sameDay, 'Row', { date: '2026-12-06', excludeId: 'e', createdAt: 200 }).sets[0].weight === 30, 'editing the evening session: the morning one is');
+  assert(previousSets(sameDay, 'Row', { date: '2026-12-06' }).sets[0].weight === 90, 'a new session: the latest one that day');
 });
 
 await test('Quick "+" set: added to today\'s session, or a new session is started', () => {

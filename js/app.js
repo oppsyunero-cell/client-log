@@ -870,7 +870,7 @@ async function saveWorkout() {
   }
   // Typo check: much higher or lower than this client's last time?
   const sessions = await db.getByClient('workouts', L.clientId);
-  const odd = unusualSets(exercises, d.unit, sessions, { date: d.date, excludeId: L.existing?.id });
+  const odd = unusualSets(exercises, d.unit, sessions, { date: d.date, excludeId: L.existing?.id, createdAt: L.existing?.createdAt ?? Infinity });
   if (odd.length && !(await confirmUnusual(odd, d.unit))) return;
   if (logger !== L) return; // left the screen meanwhile
   const now = Date.now();

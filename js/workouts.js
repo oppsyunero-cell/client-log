@@ -258,11 +258,13 @@ export function addSetToToday(sessions, { clientId, name, set, unit, today, newI
 
 export const UNUSUAL_FACTOR = 3;
 
-// The sets of this exercise from the client's previous session (before `date`, or the same day
-// but a different session), as { unit, sets }, or null if never done before.
-export function previousSets(sessions, name, { date, excludeId = null }) {
+// The sets of this exercise from the client's previous session, as { unit, sets }, or null if never
+// done before. "Previous" = an earlier date, or the same date but saved before this session
+// (`createdAt`; a new session has none, so every other session that day counts as earlier).
+export function previousSets(sessions, name, { date, excludeId = null, createdAt = Infinity }) {
   const key = exerciseKey(name);
-  const earlier = sessions.filter((w) => w.id !== excludeId && w.date <= date).sort(newestFirst);
+  const earlier = sessions.filter((w) => w.id !== excludeId
+    && (w.date < date || (w.date === date && (w.createdAt || 0) < createdAt))).sort(newestFirst);
   for (const w of earlier) {
     const sets = w.exercises.filter((e) => exerciseKey(e.name) === key).flatMap((e) => e.sets);
     if (sets.length) return { unit: w.unit, sets };
@@ -274,10 +276,10 @@ export function previousSets(sessions, name, { date, excludeId = null }) {
 // of the same set last time (set 1 vs set 1...; extra sets are compared with last time's last set).
 // `exercises` are in `unit`. Returns [{ exercise, set (0-based), field: 'reps'|'weight',
 // value, previous (in `unit`), direction: 'higher'|'lower' }].
-export function unusualSets(exercises, unit, sessions, { date, excludeId = null }) {
+export function unusualSets(exercises, unit, sessions, { date, excludeId = null, createdAt = Infinity }) {
   const out = [];
   for (const ex of exercises) {
-    const prev = previousSets(sessions, ex.name, { date, excludeId });
+    const prev = previousSets(sessions, ex.name, { date, excludeId, createdAt });
     if (!prev) continue;
     ex.sets.forEach((s, j) => {
       const p = prev.sets[Math.min(j, prev.sets.length - 1)];
