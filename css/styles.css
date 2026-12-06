@@ -362,3 +362,13 @@ input[aria-invalid="true"] { border-color: var(--red); background: var(--red-dim
 .hset-weight { color: var(--orange); text-align: right; }
 .hset small { font-size: 14px; font-weight: 700; margin-left: 4px; opacity: 0.8; }
 .plan-ex [data-action="plan-ex-remove"] { color: var(--muted); }
+
+/* "Same as last time" (copies the grey hint numbers into a set) */
+.same-btn {
+  display: block; min-height: 36px; margin: -2px 0 6px 26px; padding: 4px 10px;
+  border: 0; border-radius: 999px; background: transparent;
+  color: var(--green); font: inherit; font-size: 14px; font-weight: 700; text-align: left;
+}
+.same-btn span { color: var(--muted); font-weight: 600; }
+.quick-set .same-btn { margin: 0 0 6px; padding-left: 0; }
+.stepper input::placeholder { color: #6e6e73; }

@@ -193,7 +193,9 @@ export function compareLatest(history, unit, today = todayStr()) {
 const roundTo = (v, decimals) => Math.round(v * 10 ** decimals) / 10 ** decimals;
 
 // A new, unsaved session started from a saved workout plan: its exercises in order,
-// each with the sets from the last time this client did it (or one empty set).
+// each with one EMPTY set per set done last time. Last time's numbers are kept as a
+// `hint` (shown greyed out in the boxes), never as real values: an empty box saves nothing,
+// and typing never adds to an old number. (No history: one empty set without a hint.)
 // Uses the unit of the most recent of those earlier sessions, so copied numbers stay exact
 // (any in the other unit are converted, to 1 decimal place).
 export function startFromPlan(plan, sessions, today, fallbackUnit) {
@@ -216,10 +218,15 @@ export function startFromPlan(plan, sessions, today, fallbackUnit) {
     fromPlan: plan.name,
     exercises: plan.exercises.map((name, i) => ({
       name,
+      planned: true, // from the workout: left out on save if nothing was entered
       sets: found[i]
         ? found[i].sets.map((s) => ({
-          reps: s.reps,
-          weight: s.weight == null ? null : (found[i].unit === unit ? s.weight : roundTo(convert(s.weight, found[i].unit, unit), 1)),
+          reps: null,
+          weight: null,
+          hint: {
+            reps: s.reps,
+            weight: s.weight == null ? null : (found[i].unit === unit ? s.weight : roundTo(convert(s.weight, found[i].unit, unit), 1)),
+          },
         }))
         : [{ reps: null, weight: null }],
     })),
@@ -243,4 +250,46 @@ export function addSetToToday(sessions, { clientId, name, set, unit, today, newI
   ex.sets.push({ reps: set.reps, weight });
   w.updatedAt = now;
   return w;
+}
+
+// ===================================================================
+// "Much higher / lower than last time" check, before saving
+// ===================================================================
+
+export const UNUSUAL_FACTOR = 3;
+
+// The sets of this exercise from the client's previous session (before `date`, or the same day
+// but a different session), as { unit, sets }, or null if never done before.
+export function previousSets(sessions, name, { date, excludeId = null }) {
+  const key = exerciseKey(name);
+  const earlier = sessions.filter((w) => w.id !== excludeId && w.date <= date).sort(newestFirst);
+  for (const w of earlier) {
+    const sets = w.exercises.filter((e) => exerciseKey(e.name) === key).flatMap((e) => e.sets);
+    if (sets.length) return { unit: w.unit, sets };
+  }
+  return null;
+}
+
+// Finds numbers that look like typos: a set's reps or weight more than 3× or less than 1/3
+// of the same set last time (set 1 vs set 1...; extra sets are compared with last time's last set).
+// `exercises` are in `unit`. Returns [{ exercise, set (0-based), field: 'reps'|'weight',
+// value, previous (in `unit`), direction: 'higher'|'lower' }].
+export function unusualSets(exercises, unit, sessions, { date, excludeId = null }) {
+  const out = [];
+  for (const ex of exercises) {
+    const prev = previousSets(sessions, ex.name, { date, excludeId });
+    if (!prev) continue;
+    ex.sets.forEach((s, j) => {
+      const p = prev.sets[Math.min(j, prev.sets.length - 1)];
+      for (const field of ['reps', 'weight']) {
+        const value = s[field];
+        let previous = p[field];
+        if (value == null || previous == null || value <= 0 || previous <= 0) continue;
+        if (field === 'weight') previous = roundTo(convert(previous, prev.unit, unit), 2);
+        if (value > previous * UNUSUAL_FACTOR) out.push({ exercise: ex.name, set: j, field, value, previous, direction: 'higher' });
+        else if (value * UNUSUAL_FACTOR < previous) out.push({ exercise: ex.name, set: j, field, value, previous, direction: 'lower' });
+      }
+    });
+  }
+  return out;
 }

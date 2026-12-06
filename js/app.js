@@ -23,9 +23,10 @@ import { UNITS, convert, fmtNum, fmtWeight, weightStep, parseNumberInput } from 
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, exerciseNumbers, compareLatest, startFromPlan, addSetToToday,
+  unusualSets,
 } from './workouts.js';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -82,6 +83,8 @@ async function start() {
   document.addEventListener('change', onChange);
   document.addEventListener('submit', onSubmit);
   document.addEventListener('keydown', onKeyDown);
+  document.addEventListener('focusin', onFocusIn);
+  document.addEventListener('click', onFocusIn);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushDraft(); });
   window.addEventListener('pagehide', flushDraft);
   window.addEventListener('hashchange', render);
@@ -627,7 +630,7 @@ async function viewLogger(workoutId) {
   const html = `<h1>${existing ? 'Edit session' : 'New session'}</h1>
     <p class="subtitle">For ${esc(client.name)} · tap <strong>Save</strong> below when done</p>
     ${repeated?.repeatedFrom ? `<div class="notice">Copied from the session on <strong>${esc(formatDate(repeated.repeatedFrom))}</strong>. Change any numbers, then save.</div>` : ''}
-    ${repeated?.fromPlan ? `<div class="notice">Started from the workout <strong>${esc(repeated.fromPlan)}</strong>. Sets are filled in from last time; change any numbers, then save.</div>` : ''}
+    ${repeated?.fromPlan ? `<div class="notice">Started from the workout <strong>${esc(repeated.fromPlan)}</strong>. Last time’s numbers are shown in grey: type new ones, or tap “Same as last time”. Empty boxes aren’t saved.</div>` : ''}
     ${draft ? '<div class="notice">Your unsaved changes were restored. <button class="link-btn" data-action="discard-draft">Discard them</button></div>' : ''}
     <label class="field"><span>Date</span><input type="date" data-field="date" value="${esc(data.date)}"></label>
     <div id="exercises">${exercisesHtml(data)}</div>
@@ -672,20 +675,33 @@ function exercisesHtml(data) {
         ${stepper(i, j, 'weight', s, 'decimal')}
         <button class="icon-btn remove-set" data-action="remove-set" data-ex="${i}" data-set="${j}" aria-label="Remove set ${j + 1}">✕</button>
       </div>
+      ${hintButton(i, j, s, data.unit)}
       <div class="field-error set-error" id="err-${i}-${j}" aria-live="polite">${esc(setErrorText(s))}</div>`).join('')}
       <button class="btn small secondary" data-action="add-set" data-ex="${i}">+ Add set</button>
     </section>`).join('');
 }
 
+// "Same as last time" under a set started from a workout: copies last time's numbers
+// (shown greyed out in the boxes) into the set. Hidden once the set matches them.
+function hintButton(i, j, set, unit) {
+  const h = set.hint;
+  if (!h || (h.reps == null && h.weight == null)) return '';
+  if (set.reps === h.reps && set.weight === h.weight && !set._raw) return '';
+  const parts = [h.reps != null ? `${h.reps} reps` : '', h.weight != null ? `${numText(h.weight)} ${unit}` : ''].filter(Boolean).join(' × ');
+  return `<button class="same-btn" data-action="use-hint" data-ex="${i}" data-set="${j}">↺ Same as last time <span>(${esc(parts)})</span></button>`;
+}
+
 // A set may carry `_raw`: text typed into a box that isn't a valid number yet.
-// It is kept (so the box still shows what was typed) but never saved to a workout.
+// It is kept (so the box still shows what was typed) but never saved to a session.
+// A set may also carry `hint`: last time's numbers, shown as grey placeholder text only.
 function stepper(i, j, field, set, mode) {
   const label = field === 'reps' ? 'reps' : 'weight';
   const raw = set._raw?.[field];
+  const hint = set.hint?.[field];
   return `<div class="stepper">
     <button data-action="step" data-ex="${i}" data-set="${j}" data-k="${field}" data-d="-1" aria-label="Less ${label}">−</button>
     <input type="text" inputmode="${mode}" data-field="${field}" data-ex="${i}" data-set="${j}" value="${esc(raw ?? numText(set[field]))}"
-      autocomplete="off" aria-label="Set ${j + 1} ${label}" aria-describedby="err-${i}-${j}"${raw != null ? ' aria-invalid="true"' : ''}>
+      ${hint != null ? `placeholder="${esc(numText(hint))}" ` : ''}autocomplete="off" aria-label="Set ${j + 1} ${label}${hint != null ? `, last time ${esc(numText(hint))}` : ''}" aria-describedby="err-${i}-${j}"${raw != null ? ' aria-invalid="true"' : ''}>
     <button data-action="step" data-ex="${i}" data-set="${j}" data-k="${field}" data-d="1" aria-label="More ${label}">+</button>
   </div>`;
 }
@@ -771,7 +787,8 @@ function stepValue(el) {
   const set = logger.data.exercises[i]?.sets[j];
   if (!set) return;
   const step = k === 'reps' ? 1 : weightStep(logger.data.unit);
-  const next = Math.max(0, Math.round(((set[k] ?? 0) + Number(el.dataset.d) * step) * 100) / 100);
+  const start = set[k] ?? set.hint?.[k] ?? 0; // an empty box with a grey hint steps from the hint
+  const next = Math.max(0, Math.round((start + Number(el.dataset.d) * step) * 100) / 100);
   set[k] = next;
   setRaw(set, k, null);
   const input = main.querySelector(`input[data-field="${k}"][data-ex="${i}"][data-set="${j}"]`);
@@ -780,10 +797,22 @@ function stepValue(el) {
   markDirty();
 }
 
+// "Same as last time": copy the grey hint into the set as real numbers.
+function useHint(i, j) {
+  const set = logger.data.exercises[i]?.sets[j];
+  if (!set?.hint) return;
+  set.reps = set.hint.reps;
+  set.weight = set.hint.weight;
+  delete set._raw;
+  redrawExercises();
+  markDirty();
+}
+
 function addSet(i) {
   const ex = logger.data.exercises[i];
   const last = ex.sets[ex.sets.length - 1];
-  ex.sets.push(last ? { reps: last.reps, weight: last.weight } : blankSet()); // copies the previous set's numbers
+  // Copies the previous set's numbers (and its grey hint, if it has one).
+  ex.sets.push(last ? { reps: last.reps, weight: last.weight, ...(last.hint ? { hint: { ...last.hint } } : {}) } : blankSet());
   redrawExercises();
   markDirty();
 }
@@ -823,11 +852,27 @@ async function saveWorkout() {
     if (bad) { bad.focus(); bad.scrollIntoView({ block: 'center' }); }
     return;
   }
+  // Only numbers actually entered are saved: an empty box (even with a grey hint) saves nothing.
+  // An exercise from a workout (Start this workout) whose boxes were all left empty wasn't done,
+  // so it's left out.
   const exercises = d.exercises
-    .map((e) => ({ name: e.name.trim(), sets: e.sets.filter((s) => s.reps != null || s.weight != null).map((s) => ({ reps: s.reps, weight: s.weight })) }))
-    .filter((e) => e.name || e.sets.length);
+    .map((e) => ({
+      name: e.name.trim(),
+      planned: !!e.planned || e.sets.some((s) => s.hint),
+      sets: e.sets.filter((s) => s.reps != null || s.weight != null).map((s) => ({ reps: s.reps, weight: s.weight })),
+    }))
+    .filter((e) => e.sets.length || (e.name && !e.planned))
+    .map(({ name, sets }) => ({ name, sets }));
   if (exercises.some((e) => !e.name)) { toast('Give every exercise a name'); return; }
-  if (!exercises.length) { toast('Add at least one exercise'); return; }
+  if (!exercises.length) {
+    toast(d.exercises.some((e) => e.planned) ? 'Nothing entered yet: type numbers or tap “Same as last time”' : 'Add at least one exercise');
+    return;
+  }
+  // Typo check: much higher or lower than this client's last time?
+  const sessions = await db.getByClient('workouts', L.clientId);
+  const odd = unusualSets(exercises, d.unit, sessions, { date: d.date, excludeId: L.existing?.id });
+  if (odd.length && !(await confirmUnusual(odd, d.unit))) return;
+  if (logger !== L) return; // left the screen meanwhile
   const now = Date.now();
   const isNew = !L.existing;
   const workout = {
@@ -842,6 +887,23 @@ async function saveWorkout() {
   toast('Session saved');
   await go('#/sessions');
   await afterChange(`${isNew ? 'Session logged' : 'Session edited'}: ${clientName(L.clientId)}`, L.clientId);
+}
+
+// "This is much higher/lower than last time (X). Save anyway?"
+async function confirmUnusual(odd, unit, quick = false) {
+  const fmt = (o, v) => (o.field === 'weight' ? `${fmtNum(v, 2)} ${unit}` : `${v} reps`);
+  const items = odd.slice(0, 6).map((o) => `<li><strong>${esc(o.exercise)}</strong>, set ${o.set + 1}: ${esc(fmt(o, o.value))}
+    is much ${o.direction} than last time (${esc(fmt(o, o.previous))}).</li>`).join('');
+  const more = odd.length > 6 ? `<p class="small muted">…and ${odd.length - 6} more.</p>` : '';
+  const where = (o) => (quick ? `<strong>${esc(o.exercise)}</strong>` : `<strong>${esc(o.exercise)}</strong>, set ${o.set + 1}`);
+  if (quick) {
+    const lines = odd.map((o) => `<p>This is much ${o.direction} than last time (${esc(fmt(o, o.previous))}): ${where(o)}, ${esc(fmt(o, o.value))}.</p>`).join('');
+    return confirmDialog('Check these numbers', `${lines}<p>Save anyway?</p>`, 'Save anyway');
+  }
+  const single = odd.length === 1
+    ? `<p>This is much ${odd[0].direction} than last time (${esc(fmt(odd[0], odd[0].previous))}): ${where(odd[0])}, ${esc(fmt(odd[0], odd[0].value))}.</p>`
+    : `<ul>${items}</ul>${more}`;
+  return confirmDialog('Check these numbers', `${single}<p>Save anyway?</p>`, 'Save anyway');
 }
 
 function clientName(id) {
@@ -1414,10 +1476,11 @@ async function viewExerciseHistory(rawName) {
       <div class="quick-head">Log a set for today</div>
       <div class="quick-grid">
         <label class="field"><span>Reps</span>
-          <input type="text" inputmode="numeric" name="reps" id="qs-reps" value="${last?.reps ?? ''}" autocomplete="off"></label>
+          <input type="text" inputmode="numeric" name="reps" id="qs-reps" value="" placeholder="${last?.reps ?? ''}" autocomplete="off"></label>
         <label class="field"><span>Weight (${state.unit}) <span class="hint">optional</span></span>
-          <input type="text" inputmode="decimal" name="weight" id="qs-weight" value="${lastWeight == null ? '' : esc(String(Math.round(lastWeight * 100) / 100))}" autocomplete="off"></label>
+          <input type="text" inputmode="decimal" name="weight" id="qs-weight" value="" placeholder="${lastWeight == null ? '' : esc(String(Math.round(lastWeight * 100) / 100))}" autocomplete="off"></label>
       </div>
+      ${last ? `<button type="button" class="same-btn" data-action="quick-set-same" data-reps="${last.reps ?? ''}" data-weight="${lastWeight == null ? '' : Math.round(lastWeight * 100) / 100}">↺ Same as last time</button>` : ''}
       <div class="field-error" id="qs-error" aria-live="polite"></div>
       <p class="hint no-margin">Added to today’s session (a new session is started if there isn’t one today).</p>
       <div class="btn-row"><button type="button" class="btn ghost" data-action="quick-set-close">Cancel</button>
@@ -1451,6 +1514,19 @@ async function saveQuickSet(form) {
   mark(form.elements.weight, !weight.ok);
   if (problems.length) { err.textContent = problems.join(' · '); return; }
   const name = form.dataset.name;
+  // Typo check against the last set logged for this exercise (the grey hint).
+  const same = form.querySelector('[data-action="quick-set-same"]');
+  if (same) {
+    const odd = [];
+    const prev = { reps: same.dataset.reps === '' ? null : Number(same.dataset.reps), weight: same.dataset.weight === '' ? null : Number(same.dataset.weight) };
+    for (const [field, value] of [['reps', reps.value], ['weight', weight.value]]) {
+      const p = prev[field];
+      if (value == null || p == null || value <= 0 || p <= 0) continue;
+      if (value > p * 3) odd.push({ exercise: name, set: 0, field, value, previous: p, direction: 'higher' });
+      else if (value * 3 < p) odd.push({ exercise: name, set: 0, field, value, previous: p, direction: 'lower' });
+    }
+    if (odd.length && !(await confirmUnusual(odd, state.unit, true))) return;
+  }
   const sessions = await db.getByClient('workouts', c.id);
   const today = todayStr();
   const set = { reps: reps.value, weight: weight.value };
@@ -1866,6 +1942,7 @@ const actions = {
   'cancel-workout': () => cancelWorkout(),
   'delete-workout': () => deleteWorkout(),
   'discard-draft': () => discardDraft(),
+  'use-hint': (el) => useHint(Number(el.dataset.ex), Number(el.dataset.set)),
   // Workouts (saved plans)
   'plan-reorder': async () => {
     state.reorderPlans = !state.reorderPlans;
@@ -1883,10 +1960,15 @@ const actions = {
   // Exercise history
   'quick-set-open': () => toggleQuickSet(document.getElementById('quick-set')?.hidden ?? false),
   'quick-set-close': () => toggleQuickSet(false),
+  'quick-set-same': (el) => {
+    const form = el.closest('form');
+    form.elements.reps.value = el.dataset.reps;
+    form.elements.weight.value = el.dataset.weight;
+  },
 };
 
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
-const LOGGER_ACTIONS = new Set(['add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
+const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
 const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'repeat-last', 'log-workout', 'download-backup', 'restore-snapshot',
   'plan-move', 'start-plan', 'plan-save', 'plan-delete', 'plan-cancel']);
 
@@ -1932,6 +2014,19 @@ function onChange(e) {
   const el = e.target;
   if (el.id === 'import-file') importBackup(el).catch((err) => alertDialog('Import failed', `<p><strong>Nothing was changed.</strong> ${esc(err.message)}</p>`));
   else if (logger && el.dataset.field === 'date') updateLoggerField(el);
+}
+
+// Tapping a number box that already has a number selects all of it, so typing REPLACES
+// the old number instead of adding digits to it ("8" + typing 10 must give 10, not 810).
+// Runs when a box is focused AND on every tap (a second tap on a box that is already focused
+// doesn't focus it again, but must still select, or typing would add digits again).
+function onFocusIn(e) {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement) || !['numeric', 'decimal'].includes(el.inputMode) || !el.value) return;
+  const selectAll = () => { if (document.activeElement === el) { try { el.setSelectionRange(0, el.value.length); } catch { el.select(); } } };
+  selectAll();
+  setTimeout(selectAll, 0); // iPhone moves the cursor after focusing; select again just after
+  el.addEventListener('mouseup', (ev) => ev.preventDefault(), { once: true }); // keep the selection on tap release
 }
 
 // Enter in the workout editor's search box adds the typed exercise.

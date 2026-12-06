@@ -12,6 +12,7 @@ import { isDateStr, relativeDate } from '../js/util.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
+  unusualSets, previousSets,
 } from '../js/workouts.js';
 
 const TEST_DB = 'client-log-test';
@@ -699,7 +700,7 @@ await test('Compared to previous: sets, reps, volume, weight per rep with change
   assert(zero.volume.pct === null && zero.volume.dir === 'up' && zero.perRep.diff === null, 'no % from zero; no per-rep without weights');
 });
 
-await test('Start this workout: exercises in order, sets from last time, today\'s date', () => {
+await test('Start this workout: exercises in order, last time\'s numbers as grey hints only', () => {
   const plan = { id: 'p', clientId: 'c', name: 'Push', exercises: ['Bench press', 'Dips', 'Overhead press'] };
   const sessions = [
     S('a', '2026-11-20', 'lb', [{ name: 'Overhead Press', sets: [{ reps: 8, weight: 50 }] }], 1),
@@ -710,11 +711,39 @@ await test('Start this workout: exercises in order, sets from last time, today\'
   assert(d.date === '2026-12-06' && d.fromPlan === 'Push' && d.note === '', 'dated today');
   assert(d.unit === 'kg', 'unit of the most recent earlier session');
   assertEqual(d.exercises.map((e) => e.name), plan.exercises, 'same order');
-  assertEqual(d.exercises[0].sets, [{ reps: 8, weight: 60 }, { reps: 6, weight: 62.5 }], 'sets copied exactly');
-  assertEqual(d.exercises[1].sets, [{ reps: null, weight: null }], 'never done: one empty set');
-  assertEqual(d.exercises[2].sets, [{ reps: 8, weight: 22.7 }], 'other unit converted (50 lb = 22.7 kg)');
-  d.exercises[0].sets[0].reps = 1;
+  assertEqual(d.exercises[0].sets, [
+    { reps: null, weight: null, hint: { reps: 8, weight: 60 } },
+    { reps: null, weight: null, hint: { reps: 6, weight: 62.5 } },
+  ], 'boxes are EMPTY; last time is only a hint (so typing can never add to an old number)');
+  assertEqual(d.exercises[1].sets, [{ reps: null, weight: null }], 'never done: one empty set, no hint');
+  assertEqual(d.exercises[2].sets, [{ reps: null, weight: null, hint: { reps: 8, weight: 22.7 } }], 'other unit converted (50 lb = 22.7 kg)');
+  assert(d.exercises.every((e) => e.planned), 'marked as coming from the workout');
+  d.exercises[0].sets[0].hint.reps = 1;
   assert(sessions[1].exercises[0].sets[0].reps === 8, 'a copy: the old session is unchanged');
+});
+
+await test('Typo check: more than 3× or less than 1/3 of last time is flagged', () => {
+  const sessions = [
+    S('a', '2026-11-20', 'kg', [{ name: 'Squat', sets: [{ reps: 5, weight: 20 }, { reps: 5, weight: 100 }] }], 1),
+    S('b', '2026-12-01', 'lb', [{ name: 'Bench press', sets: [{ reps: 8, weight: 100 }] }], 2),
+  ];
+  const at = { date: '2026-12-06' };
+  // The two bugs from live testing: 10 typed into "8" became 108; 55 into "50" became 5550.
+  const typo = unusualSets([{ name: 'squat', sets: [{ reps: 5, weight: 20 }, { reps: 108, weight: 5550 }] }], 'kg', sessions, at);
+  assertEqual(typo.map((o) => [o.set, o.field, o.value, o.previous, o.direction]), [[1, 'reps', 108, 5, 'higher'], [1, 'weight', 5550, 100, 'higher']], 'set 2 compared with set 2');
+  assert(unusualSets([{ name: 'Squat', sets: [{ reps: 5, weight: 25 }, { reps: 6, weight: 110 }] }], 'kg', sessions, at).length === 0, 'normal progress: nothing flagged');
+  assert(unusualSets([{ name: 'Squat', sets: [{ reps: 5, weight: 60 }] }], 'kg', sessions, at).length === 0, 'exactly 3×: not flagged');
+  const low = unusualSets([{ name: 'Squat', sets: [{ reps: 1, weight: 20 }] }], 'kg', sessions, at);
+  assert(low.length === 1 && low[0].field === 'reps' && low[0].direction === 'lower', 'under 1/3: lower');
+  const extra = unusualSets([{ name: 'Squat', sets: [{ reps: 5, weight: 20 }, { reps: 5, weight: 100 }, { reps: 5, weight: 10 }] }], 'kg', sessions, at);
+  assert(extra.length === 1 && extra[0].set === 2 && extra[0].previous === 100, 'extra sets compared with last time\'s last set');
+  const conv = unusualSets([{ name: 'Bench press', sets: [{ reps: 8, weight: 45 }, ] }], 'kg', sessions, at);
+  assert(conv.length === 0, '45 kg vs 100 lb (45.4 kg): units converted');
+  assert(unusualSets([{ name: 'Bench press', sets: [{ reps: 8, weight: 450 }] }], 'kg', sessions, at)[0].previous === 45.36, 'previous shown in the session unit');
+  assert(unusualSets([{ name: 'Deadlift', sets: [{ reps: 5, weight: 500 }] }], 'kg', sessions, at).length === 0, 'never done before: nothing to compare');
+  assert(unusualSets([{ name: 'Squat', sets: [{ reps: null, weight: 0 }] }], 'kg', sessions, at).length === 0, 'empty or zero not compared');
+  assert(previousSets(sessions, 'Squat', { date: '2026-11-20', excludeId: 'a' }) === null, 'editing a session never compares it with itself');
+  assert(previousSets(sessions, 'Squat', { date: '2026-11-01' }) === null, 'later sessions are not "last time"');
 });
 
 await test('Quick "+" set: added to today\'s session, or a new session is started', () => {

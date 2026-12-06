@@ -42,7 +42,7 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 
 ### Workouts tab (saved plans, for the selected client)
 - The client’s workouts (name and exercise count), **+ New workout**, **Reorder** (↑ ↓), and **All exercises** (every exercise the client has logged).
-- **Workout screen:** its exercises, each with when the client last did it (“Today”, “Yesterday”, “2w ago”, “Never”), and **Start this workout**, which opens Log Session filled with these exercises and the sets from last time.
+- **Workout screen:** its exercises, each with when the client last did it (“Today”, “Yesterday”, “2w ago”, “Never”), and **Start this workout**, which opens Log Session with these exercises and last time’s numbers as grey hints.
 - **Edit workout:** rename, reorder exercises (↑ ↓), remove them, and add them with a search box that suggests names this client has logged before (or adds a new name). Delete workout.
 - **Exercise history:** a **Compared to previous** card (latest session vs the one before: sets, reps, volume, weight per rep, each with change and %; green ▲ better, red ▼ worse, grey no change), then every set grouped by date, newest first (large green reps, orange weight). A **+** button logs a set for today (added to today’s session, or starts one).
 
@@ -56,6 +56,9 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 - One card per exercise. The name field suggests exercise names used before.
 - Each set is one row: **reps** and **weight**, with large − / + buttons.
 - **+ Add set** copies the previous set's numbers. 🗑 removes a set or exercise.
+- **Start this workout** shows last time’s numbers as grey hints in empty boxes (an empty box saves nothing), with a **Same as last time** button per set to copy them in. Exercises left completely empty aren’t saved.
+- Tapping a number box that already has a number selects it all, so typing replaces it (never “8” + 10 = “810”).
+- **Typo check on save:** if a set’s reps or weight is more than 3× or under 1/3 of the client’s previous value for that exercise (same set number), the app asks “This is much higher/lower than last time (X). Save anyway?”.
 - Number boxes accept "." or "," as the decimal point (weights only); reps are whole numbers. An invalid entry shows a short message next to the box and blocks saving. It is never guessed or changed.
 - **+ Add exercise**, optional note, **Save**.
 - A draft is kept while typing, so an accidental refresh loses nothing.
