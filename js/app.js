@@ -21,7 +21,7 @@ import {
 } from './util.js';
 import { UNITS, convert, fmtNum, fmtWeight, weightStep, parseNumberInput } from './units.js';
 import {
-  REST_DEFAULT, REST_CHOICES, startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest,
+  REST_DEFAULT, REST_DEFAULT_CHOICES, REST_CHOICES, startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest,
 } from './timer.js';
 import {
   workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
@@ -29,7 +29,7 @@ import {
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays,
 } from './workouts.js';
 
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3.0';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -38,6 +38,8 @@ const overlayRoot = document.getElementById('overlay-root');
 const toastEl = document.getElementById('toast');
 const restPillEl = document.getElementById('rest-pill');
 const fabEl = document.getElementById('fab');
+const updateBannerEl = document.getElementById('update-banner');
+let swRegistration = null;
 
 const state = {
   clients: [],
@@ -92,11 +94,16 @@ async function start() {
   document.addEventListener('keydown', onKeyDown);
   document.addEventListener('focusin', onFocusIn);
   document.addEventListener('click', onFocusIn);
+  document.addEventListener('pointerdown', onSwipeDown);
+  document.addEventListener('pointermove', onSwipeMove, { passive: false });
+  document.addEventListener('pointerup', onSwipeUp);
+  document.addEventListener('pointercancel', onSwipeUp);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushDraft();
     else {
       updateRestPill(); // back from the lock screen: the time left is worked out from the clock
       maybeBackupPrompt('open').catch((err) => console.error(err));
+      swRegistration?.update().catch(() => {}); // look for a new version when the app comes back
     }
   });
   window.addEventListener('pagehide', flushDraft);
@@ -104,7 +111,15 @@ async function start() {
   if (!location.hash) history.replaceState(null, '', '#/clients');
   await render();
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('Offline mode unavailable:', err));
+    // A new version: the service worker downloads all its files, then takes over this page.
+    // If an older version was running (not the very first install), offer to reload.
+    const hadOldVersion = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadOldVersion) updateBannerEl.hidden = false;
+    });
+    navigator.serviceWorker.register('./sw.js')
+      .then((reg) => { swRegistration = reg; })
+      .catch((err) => console.warn('Offline mode unavailable:', err));
   }
   maybeBackupPrompt('open').catch((err) => console.error(err));
 }
@@ -117,6 +132,8 @@ async function loadState() {
   state.lastBackupAt = await db.getMeta('lastBackupAt', null);
   state.changesSinceBackup = await db.getMeta('changesSinceBackup', await db.getMeta('workoutsSinceBackup', 0));
   state.lastSetAt = await db.getMeta('lastSetAt', null);
+  const savedRest = await db.getMeta('restDefault', REST_DEFAULT); // also re-read after a restore
+  restDefault = REST_DEFAULT_CHOICES.includes(savedRest) ? savedRest : REST_DEFAULT;
 }
 
 // The "Time to back up" popup. Never while training: not while a rest timer runs or within
@@ -1523,13 +1540,18 @@ function clockTime(ts) {
 function setRowHtml(it, n, rest, name) {
   const w = it.set.weight == null ? null : convert(it.set.weight, it.unit, state.unit);
   const meta = [it.set.at != null ? clockTime(it.set.at) : '', rest != null ? `rest ${fmtRest(rest)}` : ''].filter(Boolean).join(' · ');
-  return `<button class="hset" data-action="edit-set" data-session="${esc(it.sessionId)}" data-ex="${it.ex}" data-set="${it.idx}" data-name="${esc(name)}"
-      aria-label="Set ${n}: ${it.set.reps ?? 'no'} reps${w == null ? '' : `, ${esc(fmtNum(w, 2))} ${state.unit}`}. Tap to edit or delete.">
+  const ref = `data-session="${esc(it.sessionId)}" data-ex="${it.ex}" data-set="${it.idx}" data-name="${esc(name)}"`;
+  // Swipe right: Repeat (green). Swipe left: Delete (red). Tap: edit. See "Swipe on set rows".
+  return `<div class="swipe" ${ref} data-reps="${it.set.reps ?? ''}" data-weight="${it.set.weight ?? ''}" data-unit="${esc(it.unit)}">
+    <button class="swipe-act swipe-repeat" data-action="swipe-repeat" tabindex="-1">↻ Repeat</button>
+    <button class="swipe-act swipe-delete" data-action="swipe-delete" tabindex="-1">Delete</button>
+    <button class="hset" data-action="edit-set" ${ref}
+      aria-label="Set ${n}: ${it.set.reps ?? 'no'} reps${w == null ? '' : `, ${esc(fmtNum(w, 2))} ${state.unit}`}. Tap to edit or delete. Swipe right to repeat, left to delete.">
     <span class="hset-num">${n}</span>
     <span class="hset-reps">${it.set.reps == null ? '—' : it.set.reps}<small>reps</small></span>
     <span class="hset-weight">${w == null ? '—' : esc(fmtNum(w, 2))}<small>${w == null ? '' : state.unit}</small></span>
     ${meta ? `<span class="hset-meta">${esc(meta)}</span>` : ''}
-  </button>`;
+  </button></div>`;
 }
 
 function setListHtml(items, name) {
@@ -1696,19 +1718,20 @@ async function saveSetSheet(form) {
 
 // Saves a new set at once, in today's session for this client (created if needed),
 // with the time it was logged. Then starts the rest timer.
-async function logNewSet(c, name, value) {
+// `unit` is the unit `value.weight` is in (a repeated set keeps the unit it was logged in).
+async function logNewSet(c, name, value, unit = state.unit, message = 'Set saved') {
   const now = Date.now();
   const today = todayStr();
   const sessions = await db.getByClient('workouts', c.id);
   const set = { ...value, at: now };
-  const session = addSetToToday(sessions, { clientId: c.id, name, set, unit: state.unit, today, newId, now });
+  const session = addSetToToday(sessions, { clientId: c.id, name, set, unit, today, newId, now });
   // If that session has unsaved edits in the full session form (a draft), add the set there too,
   // so saving the draft later can't drop it. Both are written together.
   const key = draftKey(c.id, session.id);
   const draft = await db.getMeta(key, null);
   const meta = [];
   if (draft) {
-    const merged = addSetToToday([{ ...draft, id: session.id, clientId: c.id, date: today }], { clientId: c.id, name, set, unit: state.unit, today, newId, now });
+    const merged = addSetToToday([{ ...draft, id: session.id, clientId: c.id, date: today }], { clientId: c.id, name, set, unit, today, newId, now });
     meta.push({ key, value: { ...draft, exercises: merged.exercises } });
   }
   await db.putWithMeta('workouts', session, meta);
@@ -1717,7 +1740,7 @@ async function logNewSet(c, name, value) {
   closeOverlay();
   await startRestTimer(name, c.id);
   await render();
-  toast('Set saved');
+  toast(message);
   await afterChange(`Sets logged: ${c.name} · ${formatDateShort(today)}`, c.id, `sets:${c.id}:${today}`);
 }
 
@@ -1770,6 +1793,157 @@ async function deleteSet(form) {
   await afterChange(`Sets logged: ${c.name} · ${formatDateShort(w.date)}`, c.id, `sets:${c.id}:${w.date}`);
 }
 
+// ---------- Swipe on set rows ----------
+//
+// Swipe left → red Delete; swipe right → green Repeat. A short swipe snaps the row open (tap the
+// coloured button); a long swipe (past FULL_SWIPE of the row) does it straight away.
+// A swipe only starts after a clearly sideways move, so scrolling up and down never triggers it.
+
+const SWIPE_START = 12;     // px sideways before it counts as a swipe
+const SWIPE_OPEN = 88;      // px the row stays open to show its button
+const FULL_SWIPE = 0.55;    // share of the row width: letting go past this does the action
+let swipe = null;           // the touch in progress: { row, id, x, y, base, dx, active }
+let openRow = null;         // a row left open, showing its button
+let swipeClickBlock = 0;    // time until which the click that ends a swipe is ignored
+
+function rowOffset(row) { return Number(row.dataset.offset || 0); }
+
+function setRowOffset(row, px) {
+  row.dataset.offset = String(px);
+  row.querySelector('.hset').style.transform = px ? `translateX(${px}px)` : '';
+  row.classList.toggle('show-repeat', px > 0);
+  row.classList.toggle('show-delete', px < 0);
+  row.classList.toggle('armed', Math.abs(px) > row.offsetWidth * FULL_SWIPE);
+}
+
+function closeOpenRow() {
+  if (openRow && openRow.isConnected) setRowOffset(openRow, 0);
+  openRow = null;
+}
+
+function onSwipeDown(e) {
+  const row = e.target.closest('.swipe');
+  if (!row || !e.target.closest('.hset') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (openRow && openRow !== row) closeOpenRow();
+  swipe = { row, id: e.pointerId, x: e.clientX, y: e.clientY, base: rowOffset(row), dx: 0, active: false };
+}
+
+function onSwipeMove(e) {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const dx = e.clientX - swipe.x;
+  const dy = e.clientY - swipe.y;
+  if (!swipe.active) {
+    if (Math.abs(dy) > SWIPE_START && Math.abs(dy) >= Math.abs(dx)) { swipe = null; return; } // scrolling
+    if (Math.abs(dx) < SWIPE_START || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    swipe.active = true;
+    swipe.row.classList.add('dragging');
+    try { swipe.row.setPointerCapture(e.pointerId); } catch { /* not supported */ }
+  }
+  e.preventDefault();
+  swipe.dx = dx;
+  const w = swipe.row.offsetWidth;
+  setRowOffset(swipe.row, Math.max(-w, Math.min(w, swipe.base + dx)));
+}
+
+function onSwipeUp(e) {
+  if (!swipe || e.pointerId !== swipe.id) return;
+  const { row, active } = swipe;
+  swipe = null;
+  if (!active) return; // a tap: the click opens the set as usual
+  row.classList.remove('dragging');
+  unlockSound(); // still inside the touch, so iPhone allows the timer's beep later
+  swipeClickBlock = Date.now() + 400;
+  if (e.type === 'pointercancel') { setRowOffset(row, 0); openRow = null; return; }
+  const px = rowOffset(row);
+  if (Math.abs(px) > row.offsetWidth * FULL_SWIPE) {
+    // Full swipe: slide all the way, then do it.
+    setRowOffset(row, px < 0 ? -row.offsetWidth : row.offsetWidth);
+    openRow = null;
+    const action = px < 0 ? 'swipe-delete' : 'swipe-repeat';
+    setTimeout(() => runSwipeAction(action, row), 180);
+  } else if (Math.abs(px) > SWIPE_OPEN * 0.5) {
+    setRowOffset(row, px < 0 ? -SWIPE_OPEN : SWIPE_OPEN); // snap open: tap the button
+    openRow = row;
+  } else {
+    setRowOffset(row, 0); // snap back
+    openRow = null;
+  }
+}
+
+async function runSwipeAction(action, row) {
+  if (busy) { setRowOffset(row, 0); return; }
+  busy = true;
+  try {
+    await (action === 'swipe-delete' ? swipeDelete(row) : swipeRepeat(row));
+  } catch (err) {
+    console.error(err);
+    await alertDialog('Something went wrong', `<p>${esc(err.message)}</p>`);
+  } finally {
+    busy = false;
+    if (row.isConnected) setRowOffset(row, 0);
+  }
+}
+
+const rowRef = (row) => ({ name: row.dataset.name, sessionId: row.dataset.session, ex: Number(row.dataset.ex), idx: Number(row.dataset.set) });
+
+// Delete at once (no question), with "Undo" for 5 seconds.
+async function swipeDelete(row) {
+  const c = selectedClient();
+  if (!c) return;
+  const ref = rowRef(row);
+  const w = await findSetForChange(c, ref);
+  if (!w) return;
+  const before = structuredClone(w);
+  const removedSet = w.exercises[ref.ex].sets[ref.idx];
+  const exName = w.exercises[ref.ex].name;
+  w.exercises[ref.ex].sets.splice(ref.idx, 1);
+  const exGone = !w.exercises[ref.ex].sets.length;
+  if (exGone) w.exercises.splice(ref.ex, 1);
+  w.updatedAt = Math.max(Date.now(), (before.updatedAt || 0) + 1);
+  const sessionGone = !w.exercises.length && !w.note; // a day with no sets left has no session any more
+  if (sessionGone) await db.del('workouts', w.id);
+  else await db.put('workouts', w);
+  await render();
+  undoToast('Set deleted', () => undoSwipeDelete(c, { before, after: sessionGone ? null : w, ref, removedSet, exName, exGone }));
+  await afterChange(`Sets logged: ${c.name} · ${formatDateShort(w.date)}`, c.id, `sets:${c.id}:${w.date}`);
+}
+
+// Puts the set back where it was. If nothing else changed in that session meanwhile, the session
+// is restored exactly; otherwise the set is put back into the session as it is now.
+async function undoSwipeDelete(c, { before, after, ref, removedSet, exName, exGone }) {
+  if (await db.getMeta(draftKey(c.id, before.id), null)) {
+    await alertDialog('Couldn’t undo', '<p>This day’s session now has unsaved changes in <strong>Edit session</strong>. Save or discard them, then add the set again.</p>');
+    return;
+  }
+  const cur = await db.get('workouts', before.id);
+  let restored;
+  if (!cur ? after === null : (after && cur.updatedAt === after.updatedAt)) {
+    restored = before;
+  } else {
+    restored = cur ? structuredClone(cur) : { ...structuredClone(before), exercises: [] };
+    const i = Math.min(ref.ex, restored.exercises.length);
+    const same = restored.exercises[i];
+    if (!exGone && same && exerciseKey(same.name) === exerciseKey(exName)) same.sets.splice(Math.min(ref.idx, same.sets.length), 0, removedSet);
+    else restored.exercises.splice(i, 0, { name: exName, sets: [removedSet] });
+    restored.updatedAt = Date.now();
+  }
+  await db.put('workouts', restored);
+  await render();
+  toast('Set restored');
+  await afterChange(`Sets logged: ${c.name} · ${formatDateShort(restored.date)}`, c.id, `sets:${c.id}:${restored.date}`);
+}
+
+// Log the same reps and weight again, today, and start the rest timer.
+async function swipeRepeat(row) {
+  const c = selectedClient();
+  if (!c) return;
+  const reps = row.dataset.reps === '' ? null : Number(row.dataset.reps);
+  const weight = row.dataset.weight === '' ? null : Number(row.dataset.weight);
+  if (reps == null && weight == null) return;
+  unlockSound();
+  await logNewSet(c, row.dataset.name, { reps, weight }, row.dataset.unit || state.unit, 'Set repeated');
+}
+
 // ===================================================================
 // Settings, backup & restore
 // ===================================================================
@@ -1811,6 +1985,12 @@ async function viewSettings() {
     </div>
     <p class="hint">Used for new entries and for showing weights. Saved records keep the unit they were entered in, so switching never changes your data.</p>
 
+    <h2>Default rest time</h2>
+    <div class="segmented wrap" role="group" aria-label="Default rest time">
+      ${REST_DEFAULT_CHOICES.map((s) => `<button data-action="set-rest-default" data-s="${s}" class="${s === restDefault ? 'on' : ''}">${restLabel(s)}</button>`).join('')}
+    </div>
+    <p class="hint">The rest timer starts at this after every set, for every exercise. −15 / +15 and the quick lengths change only the current rest.</p>
+
     <h2>Backup file</h2>
     ${backupLine()}
     <div class="notice warn"><strong>Backup files contain your clients’ data</strong> (names, contact details, notes, sessions, workouts and body weight) and are not encrypted.
@@ -1841,7 +2021,8 @@ async function viewSettings() {
     </ul>
 
     <h2>About</h2>
-    <p class="muted small">Client Log v${APP_VERSION}</p>`;
+    <div class="card version-card"><span>App version</span><strong id="app-version">${APP_VERSION}</strong></div>
+    <p class="hint">Updates download by themselves when you have signal. When one is ready, a banner at the top says “Update ready · Tap to reload”.</p>`;
 }
 
 // "Back up now": one tap opens the share sheet (Save to Files). Where sharing files
@@ -2008,14 +2189,15 @@ async function undoImport() {
 // iPhone doesn't let a web app alert you while it is closed or the screen is locked.
 
 let rest = null;            // { startedAt, endsAt, duration, exercise, clientId, done? }
-let restDurations = {};     // last chosen length per exercise: { "bench press": 120 }
+let restDefault = REST_DEFAULT; // seconds; every set starts here (Settings → Default rest time)
 let restTick = null;
 let restHideTimer = null;
 let restMoreOpen = false;
 const RING = 2 * Math.PI * 16; // ring circumference (radius 16)
 
 async function loadRestTimer() {
-  restDurations = (await db.getMeta('restDurations', null)) || {};
+  // Older versions remembered a length per exercise. No longer used: every exercise starts at the default.
+  if ((await db.getMeta('restDurations', null)) != null) await db.delMeta('restDurations');
   rest = await db.getMeta('restTimer', null);
   if (rest && Date.now() - rest.endsAt > 60 * 1000) { rest = null; await db.delMeta('restTimer'); } // long finished
   drawRestPill();
@@ -2025,15 +2207,16 @@ function saveRest() {
   (rest ? db.setMeta('restTimer', rest) : db.delMeta('restTimer')).catch((err) => console.error('Timer not saved', err));
 }
 
-function rememberRestLength() {
-  if (!rest) return;
-  restDurations = { ...restDurations, [exerciseKey(rest.exercise)]: rest.duration };
-  db.setMeta('restDurations', restDurations).catch((err) => console.error(err));
+async function setRestDefault(seconds) {
+  if (!REST_DEFAULT_CHOICES.includes(seconds)) return;
+  restDefault = seconds;
+  await db.setMeta('restDefault', seconds);
 }
 
+const restLabel = (s) => (s < 120 ? `${s} s` : `${s / 60} min`);
+
 async function startRestTimer(exercise, clientId) {
-  const duration = restDurations[exerciseKey(exercise)] || REST_DEFAULT;
-  rest = startRest({ now: Date.now(), duration, exercise, clientId });
+  rest = startRest({ now: Date.now(), duration: restDefault, exercise, clientId });
   restMoreOpen = false;
   clearTimeout(restHideTimer);
   saveRest();
@@ -2050,8 +2233,7 @@ function stopRestTimer() {
 
 function adjustRestTimer(seconds) {
   if (!rest || rest.done) return;
-  rest = adjustRest(rest, seconds, Date.now());
-  rememberRestLength();
+  rest = adjustRest(rest, seconds, Date.now()); // this rest only
   saveRest();
   updateRestPill();
 }
@@ -2060,8 +2242,7 @@ function chooseRestLength(seconds) {
   if (!rest) return;
   rest = { ...setRestLength(rest, seconds), done: false };
   if (rest.endsAt < Date.now()) rest.endsAt = Date.now(); // that long has already passed: ends now
-  rememberRestLength();
-  saveRest();
+  saveRest(); // this rest only; the next set starts at the default again
   drawRestPill();
 }
 
@@ -2079,7 +2260,7 @@ function drawRestPill() {
         <button data-action="rest-adjust" data-d="15" aria-label="15 seconds more">+15 s</button>
       </div>`}
       <div class="rest-choices">${REST_CHOICES.map((s) => `<button data-action="rest-length" data-s="${s}" class="${rest.duration === s ? 'on' : ''}">${s < 120 ? `${s}s` : `${s / 60} min`}</button>`).join('')}</div>
-      <p class="rest-note">Rest for ${esc(rest.exercise)} is remembered. iPhone can’t alert you while the app is closed or the screen is locked; the timer still keeps time.</p>
+      <p class="rest-note">These change this rest only; the next set starts at ${restLabel(restDefault)} (Settings → Default rest time). iPhone can’t alert you while the app is closed or the screen is locked; the timer still keeps time.</p>
     </div>` : ''}
     <div class="rest-main">
       <button class="rest-ring" data-action="rest-more" aria-expanded="${restMoreOpen}" aria-label="Rest timer options">
@@ -2240,11 +2421,27 @@ function alertDialog(title, bodyHtml) {
 }
 
 let toastTimer = null;
+let toastUndo = null; // what "Undo" in the toast does, while it is showing
+
 function toast(message) {
+  toastUndo = null;
+  toastEl.classList.remove('has-action');
   toastEl.textContent = message;
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+}
+
+// A toast with an "Undo" button, shown for 5 seconds.
+function undoToast(message, onUndo) {
+  toastUndo = onUndo;
+  toastEl.innerHTML = `<span>${esc(message)}</span><button class="toast-undo" data-action="toast-undo">Undo</button>`;
+  toastEl.classList.add('show', 'has-action');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastUndo = null;
+    toastEl.classList.remove('show', 'has-action');
+  }, 5000);
 }
 
 // ===================================================================
@@ -2276,6 +2473,11 @@ const actions = {
     state.unit = el.dataset.unit;
     await db.setMeta('unit', state.unit);
     toast(`Showing weights in ${state.unit}`);
+    await render();
+  },
+  'set-rest-default': async (el) => {
+    await setRestDefault(Number(el.dataset.s));
+    toast(`Rest timer starts at ${restLabel(restDefault)}`);
     await render();
   },
   'ask-persist': async () => {
@@ -2321,6 +2523,21 @@ const actions = {
   'edit-set': (el) => openSetSheet({ mode: 'edit', name: el.dataset.name, sessionId: el.dataset.session, ex: Number(el.dataset.ex), idx: Number(el.dataset.set) }),
   'sheet-same': (el) => sheetSame(el.closest('form')),
   'delete-set': (el) => deleteSet(el.closest('form')),
+  // Buttons revealed by swiping a set row, and Undo in the toast
+  'swipe-delete': (el) => { openRow = null; return swipeDelete(el.closest('.swipe')); },
+  'swipe-repeat': (el) => { openRow = null; return swipeRepeat(el.closest('.swipe')); },
+  'reload-app': async () => {
+    clearTimeout(draftTimer); // an unsaved session form is kept as a draft first
+    if (logger && logger.dirty && !logger.saved) await db.setMeta(logger.key, logger.data);
+    location.reload();
+  },
+  'toast-undo': async () => {
+    const undo = toastUndo;
+    toastUndo = null;
+    clearTimeout(toastTimer);
+    toastEl.classList.remove('show', 'has-action');
+    if (undo) await undo();
+  },
   // Rest timer
   'rest-adjust': (el) => adjustRestTimer(Number(el.dataset.d)),
   'rest-skip': () => stopRestTimer(),
@@ -2331,16 +2548,24 @@ const actions = {
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
 const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
-  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel']);
+  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'swipe-delete', 'swipe-repeat', 'toast-undo']);
 
 async function onClick(e) {
+  // The click that ends a swipe is not a tap. A tap on an open row's set closes the row.
+  if (openRow && !openRow.isConnected) openRow = null; // the screen was redrawn
+  if (e.target.closest('.swipe .hset')) {
+    if (Date.now() < swipeClickBlock) { e.preventDefault(); return; }
+    if (openRow) { e.preventDefault(); closeOpenRow(); return; }
+  } else if (openRow && !e.target.closest('.swipe-act')) {
+    closeOpenRow();
+  }
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const name = el.dataset.action;
   const fn = actions[name];
   if (!fn) return;
   e.preventDefault();
-  if (name === 'add-set-open' || name.startsWith('rest-')) unlockSound(); // during the tap (see onSubmit)
+  if (name === 'add-set-open' || name === 'swipe-repeat' || name.startsWith('rest-')) unlockSound(); // during the tap (see onSubmit)
   if (LOGGER_ACTIONS.has(name) && !logger) return;
   if (PLAN_ACTIONS.has(name) && !planEdit) return;
   if (SLOW_ACTIONS.has(name)) {

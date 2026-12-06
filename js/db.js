@@ -243,7 +243,7 @@ export const testHooks = { failNextReplace: false, quotaFullOnce: false };
 //   snapshot        the new "before import" copy, for Undo last import
 //   deleteSnapshot  removes the undo copy (after a successful undo)
 // Unsaved workout drafts are cleared too, since they may not match the new data.
-export async function replaceAll(data, { unit = null, snapshot = null, deleteSnapshot = null } = {}) {
+export async function replaceAll(data, { unit = null, restDefault = null, snapshot = null, deleteSnapshot = null } = {}) {
   const d = await openDB();
   const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'plans', 'meta', 'snapshots'], 'readwrite');
   const done = finished(tx);
@@ -256,6 +256,7 @@ export async function replaceAll(data, { unit = null, snapshot = null, deleteSna
     const meta = tx.objectStore('meta');
     meta.delete(IDBKeyRange.bound('draft:', 'draft:￿'));
     if (unit) meta.put({ key: 'unit', value: unit });
+    if (restDefault) meta.put({ key: 'restDefault', value: restDefault }); // older backups have none: kept as is
     if (snapshot) tx.objectStore('snapshots').put(snapshot);
     if (deleteSnapshot) tx.objectStore('snapshots').delete(deleteSnapshot);
     if (testHooks.failNextReplace) {

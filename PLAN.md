@@ -55,7 +55,18 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 - **Edit session** (date, note, all sets at once) and **+ Log a past day** use the full session form below.
 
 ### Rest timer
-- Starts automatically after a set is saved: 90 s by default; the pill shows the time and the full exercise name, and **Skip**; tap it for options: **−15 / +15** while running and quick lengths 60 / 90 / 120 / 180 s. The last length chosen is remembered per exercise.
+- Starts automatically after a set is saved, at the **Default rest time** for every exercise (Settings: 30 s, 45 s, 60 s, 90 s, 2 min, 3 min; default 60 s; included in backups). The pill shows the time and the full exercise name, and **Skip**; tap it for options: **−15 / +15** while running and quick lengths 60 / 90 / 120 / 180 s. These change only the current rest; the next set starts at the default again. (An older version remembered a length per exercise; those values are cleared.)
+
+### Swipe on set rows (exercise screen: today and earlier days)
+- Swipe left: red **Delete**. A long swipe or a tap on Delete deletes at once (no question), then an **Undo** toast shows for 5 s.
+- Swipe right: green **Repeat**. A long swipe or a tap on Repeat logs the same reps and weight as a new set today and starts the rest timer.
+- It only counts as a swipe after a clearly sideways move, so scrolling up and down never triggers it. A short swipe snaps the row open; tapping a set still opens it to edit.
+
+### Look
+- Font: **Inter** (variable), stored with the app, so it works offline; never loaded from the internet. Titles 600 with −0.02em, text and labels 400–500, nothing heavier than 600; big set numbers 600 with tabular figures.
+
+### Updates
+- Settings shows the app version. When a new version has been downloaded, a banner at the top says **Update ready · Tap to reload**.
 - Shown as a pill with a progress ring above the bottom bar on every screen.
 - Stored as start and end times, so it stays correct after the phone is locked or the app is in the background.
 - At 0 with the app open: a short beep and the pill flashes. **iPhone can’t alert you while the app is closed or the screen is locked** (the pill says so).

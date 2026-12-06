@@ -2,7 +2,7 @@
 //
 // A backup file is plain JSON that looks like:
 //   { "app": "client-log", "formatVersion": 1, "exportedAt": "...",
-//     "settings": { "unit": "kg" },
+//     "settings": { "unit": "kg", "restDefault": 60 },
 //     "data": { "clients": [...], "workouts": [...], "bodyweights": [...], "plans": [...] } }
 //
 // "workouts" are logged sessions; "plans" are saved workout plans (Push, Pull...).
@@ -10,12 +10,16 @@
 //
 // Sets logged one at a time also carry "at": the time the set was saved (milliseconds).
 // Older files have no times; they still import.
+// settings.restDefault (default rest time in seconds) is optional too: older files keep the current one.
 //
 // It contains client data and is NOT encrypted.
 
 import * as db from './db.js';
 import { isDateStr, todayStr, daysSinceTimestamp } from './util.js';
 import { UNITS } from './units.js';
+import { REST_DEFAULT, REST_DEFAULT_CHOICES } from './timer.js';
+
+const validRestDefault = (s) => (REST_DEFAULT_CHOICES.includes(s) ? s : null);
 
 export const APP_ID = 'client-log';
 export const FORMAT_VERSION = 2;
@@ -26,14 +30,15 @@ export const REMIND_AFTER_CHANGES = 10;
 export const REMIND_AFTER_DAYS = 7;
 
 export async function buildBackup() {
-  const [clients, workouts, bodyweights, plans, unit] = await Promise.all([
+  const [clients, workouts, bodyweights, plans, unit, restDefault] = await Promise.all([
     db.getAll('clients'), db.getAll('workouts'), db.getAll('bodyweights'), db.getAll('plans'), db.getMeta('unit', 'kg'),
+    db.getMeta('restDefault', REST_DEFAULT),
   ]);
   return {
     app: APP_ID,
     formatVersion: FORMAT_VERSION,
     exportedAt: new Date().toISOString(),
-    settings: { unit },
+    settings: { unit, restDefault: validRestDefault(restDefault) || REST_DEFAULT },
     data: { clients, workouts, bodyweights, plans },
   };
 }
@@ -254,6 +259,7 @@ export function validateBackup(obj) {
     ok: true,
     data: { clients: d.clients, workouts: d.workouts, bodyweights: d.bodyweights, plans },
     unit: UNITS.includes(obj.settings?.unit) ? obj.settings.unit : null,
+    restDefault: validRestDefault(obj.settings?.restDefault),
     exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : null,
     counts: { clients: d.clients.length, workouts: d.workouts.length, bodyweights: d.bodyweights.length, plans: plans.length },
   };
@@ -278,6 +284,7 @@ export async function restoreBackup(obj) {
   const current = await buildBackup();
   await db.replaceAll(v.data, {
     unit: v.unit,
+    restDefault: v.restDefault,
     snapshot: { id: SNAPSHOT_ID, createdAt: Date.now(), backup: current },
   });
   return v.counts;
@@ -294,5 +301,5 @@ export async function undoLastImport() {
   const snap = await db.get('snapshots', SNAPSHOT_ID);
   if (!snap) throw new Error('There is no restore to undo.');
   const unit = UNITS.includes(snap.backup.settings?.unit) ? snap.backup.settings.unit : null;
-  await db.replaceAll(snap.backup.data, { unit, deleteSnapshot: SNAPSHOT_ID });
+  await db.replaceAll(snap.backup.data, { unit, restDefault: validRestDefault(snap.backup.settings?.restDefault), deleteSnapshot: SNAPSHOT_ID });
 }

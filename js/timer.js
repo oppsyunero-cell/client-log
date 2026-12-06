@@ -4,8 +4,9 @@
 // The time left is always worked out from the clock, so it stays correct after the phone
 // is locked or the app was in the background (when JavaScript doesn't run).
 
-export const REST_DEFAULT = 90;              // seconds
-export const REST_CHOICES = [60, 90, 120, 180];
+export const REST_DEFAULT = 60;              // seconds, unless changed in Settings
+export const REST_DEFAULT_CHOICES = [30, 45, 60, 90, 120, 180]; // Settings → Default rest time
+export const REST_CHOICES = [60, 90, 120, 180];                 // quick lengths for the current rest only
 export const REST_STEP = 15;
 const MIN_REST = 15;
 const MAX_REST = 15 * 60;

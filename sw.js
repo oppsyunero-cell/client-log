@@ -8,7 +8,7 @@
 // If you add, rename or remove an app file, update APP_FILES and bump CACHE (v1 -> v2).
 // This only affects the app's code. Client data lives in IndexedDB and is never touched here.
 
-const CACHE = 'client-log-v9';
+const CACHE = 'client-log-v10';
 const APP_FILES = [
   './',
   './index.html',
@@ -20,6 +20,7 @@ const APP_FILES = [
   './js/util.js',
   './js/workouts.js',
   './js/timer.js',
+  './fonts/InterVariable.woff2',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -27,7 +28,11 @@ const APP_FILES = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(APP_FILES)).then(() => self.skipWaiting()));
+  // cache: 'reload' fetches every file fresh from the website (not the browser's short-term copy),
+  // so a new version is complete and consistent. Then it takes over, and the app shows "Update ready".
+  event.waitUntil(caches.open(CACHE)
+    .then((cache) => cache.addAll(APP_FILES.map((f) => new Request(f, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {

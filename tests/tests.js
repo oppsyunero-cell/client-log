@@ -14,7 +14,7 @@ import {
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
   unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays,
 } from '../js/workouts.js';
-import { startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest, REST_DEFAULT, REST_CHOICES } from '../js/timer.js';
+import { startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest, REST_DEFAULT, REST_CHOICES, REST_DEFAULT_CHOICES } from '../js/timer.js';
 
 const TEST_DB = 'client-log-test';
 const logEl = document.getElementById('log');
@@ -793,7 +793,8 @@ await test('Rest timer: +15 / −15, quick lengths, and rest shown between sets'
   assert(adjustRest(startRest({ now: 0, duration: 15 }), -15, 1000).endsAt === 15000, 'never shorter than 15 s');
   const long = setRestLength(t, 120);
   assert(long.endsAt === 120000 && long.duration === 120 && long.startedAt === 0, '2 min counted from the set');
-  assert(REST_DEFAULT === 90 && REST_CHOICES.join() === '60,90,120,180', 'default and choices');
+  assert(REST_DEFAULT === 60 && REST_CHOICES.join() === '60,90,120,180', 'default 60 s and quick choices');
+  assert(REST_DEFAULT_CHOICES.join() === '30,45,60,90,120,180', 'Settings choices');
   assert(fmtRest(92000) === '1:32' && fmtRest(4400) === '0:04', 'rest 1:32');
 });
 
@@ -945,6 +946,25 @@ await test('Update: existing sessions, sets, workouts and settings are unchanged
   assertEqual(w5.exercises[0].sets, [...was.exercises[0].sets, { reps: 6, weight: 100, at: 1764960000000 }], 'only the new set appended, with its time');
   assertEqual(w5.exercises[1], was.exercises[1], 'other exercise in that session untouched');
   assert(w5.note === was.note && w5.date === was.date && w5.createdAt === was.createdAt, 'note, date, creation time kept');
+});
+
+await test('Default rest time is in backups; older backups keep the current one', async () => {
+  await freshDb();
+  await seed(sampleData('d'));
+  assert((await buildBackup()).settings.restDefault === 60, 'not set yet: 60 s in the backup');
+  await db.setMeta('restDefault', 45);
+  const file = throughFile(await buildBackup());
+  assert(file.settings.restDefault === 45, 'chosen value in the backup');
+  await db.setMeta('restDefault', 120);
+  await restoreBackup(file);
+  assert((await db.getMeta('restDefault')) === 45, 'restored from the file');
+  await undoLastImport();
+  assert((await db.getMeta('restDefault')) === 120, 'undo puts the previous value back');
+  const old = throughFile(wrap(sampleData('o'))); // no restDefault in the file
+  await restoreBackup(old);
+  assert((await db.getMeta('restDefault')) === 120, 'older file: setting unchanged');
+  const odd = throughFile({ ...wrap(sampleData('o')), settings: { unit: 'kg', restDefault: 7 } });
+  assert(validateBackup(odd).ok && validateBackup(odd).restDefault === null, 'an unknown value is ignored, not imported');
 });
 
 await test('Backups keep set times; old backups without times still import', async () => {
