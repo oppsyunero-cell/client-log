@@ -60,10 +60,12 @@ export function groupByMonth(workouts) {
   return groups;
 }
 
-// Sessions, sets and volume for the current calendar month.
+// Sessions, sets and volume for the current calendar month, up to today
+// (a workout dated later this month hasn't happened yet, so it isn't counted).
 export function monthStats(workouts, unit, now = new Date()) {
-  const month = todayStr(now).slice(0, 7);
-  const inMonth = workouts.filter((w) => w.date.startsWith(month));
+  const today = todayStr(now);
+  const month = today.slice(0, 7);
+  const inMonth = workouts.filter((w) => w.date.startsWith(month) && w.date <= today);
   return {
     sessions: inMonth.length,
     sets: inMonth.reduce((n, w) => n + setCount(w), 0),

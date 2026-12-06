@@ -346,6 +346,8 @@ await test('Stats count only this calendar month', () => {
     { date: '2026-11-30', unit: 'kg', exercises: [{ name: 'C', sets: [{ reps: 1, weight: 999 }] }] },
   ];
   assertEqual(monthStats(ws, 'kg', now), { sessions: 2, sets: 3, volume: 1500 });
+  const withFuture = [...ws, { date: '2026-12-20', unit: 'kg', exercises: [{ name: 'D', sets: [{ reps: 3, weight: 200 }] }] }];
+  assertEqual(monthStats(withFuture, 'kg', now), { sessions: 2, sets: 3, volume: 1500 }, 'future-dated workout not counted yet');
 });
 
 await test('Week strip: Monday to Sunday, marks trained days, steps back by week', () => {
