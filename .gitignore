@@ -1,0 +1,6 @@
+# Backup files contain client data. Never commit them.
+client-log-backup-*.json
+
+# System junk
+.DS_Store
+Thumbs.db
