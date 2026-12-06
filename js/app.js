@@ -553,8 +553,12 @@ function stepper(i, j, field, set, mode) {
 
 function setErrorText(set) {
   const parts = [];
-  if (set._raw?.reps != null) parts.push('Reps: whole number only, e.g. 8');
-  if (set._raw?.weight != null) parts.push('Weight: numbers only, e.g. 72.5');
+  for (const [field, label] of [['reps', 'Reps'], ['weight', 'Weight']]) {
+    const raw = set._raw?.[field];
+    if (raw == null) continue;
+    const error = parseNumberInput(raw, { whole: field === 'reps' }).error || 'Check this number';
+    parts.push(`${label}: ${error.charAt(0).toLowerCase()}${error.slice(1)}`);
+  }
   return parts.join(' · ');
 }
 

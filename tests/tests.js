@@ -277,6 +277,17 @@ await test('Number boxes: reps must be whole numbers', () => {
   }
 });
 
+await test('Number boxes: huge numbers are rejected (never saved as "infinity")', () => {
+  const huge = '9'.repeat(400);
+  for (const opts of [{}, { whole: true }]) {
+    const r = parseNumberInput(huge, opts);
+    assert(!r.ok && /too large/.test(r.error), `400-digit number should be rejected (${JSON.stringify(opts)})`);
+    assert(!parseNumberInput('10000', opts).ok, '10000 should be rejected');
+    assert(parseNumberInput('9999', opts).value === 9999, '9999 is allowed');
+  }
+  assert(!parseNumberInput('99999.5').ok, 'large decimal rejected');
+});
+
 // --- Repeat last workout ---
 
 await test('Repeat last workout: picks the most recent and makes an independent copy', () => {

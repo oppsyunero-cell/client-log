@@ -28,15 +28,15 @@ export function fmtWeight(value, from, to = from) {
 //   weights:  "72.5" and "72,5" both mean 72.5
 //   reps:     whole numbers only ({ whole: true })
 // Returns { ok: true, value } (value is null for an empty box) or { ok: false, error }.
+export const MAX_NUMBER_INPUT = 9999; // far above any real rep count or weight
 export function parseNumberInput(text, { whole = false } = {}) {
   const t = String(text ?? '').trim();
   if (t === '') return { ok: true, value: null };
-  if (whole) {
-    if (!/^\d+$/.test(t)) return { ok: false, error: 'Whole number only, e.g. 8' };
-    return { ok: true, value: parseInt(t, 10) };
-  }
-  if (!/^(\d+([.,]\d*)?|[.,]\d+)$/.test(t)) return { ok: false, error: 'Numbers only, e.g. 72.5' };
-  return { ok: true, value: parseFloat(t.replace(',', '.')) };
+  if (whole && !/^\d+$/.test(t)) return { ok: false, error: 'Whole number only, e.g. 8' };
+  if (!whole && !/^(\d+([.,]\d*)?|[.,]\d+)$/.test(t)) return { ok: false, error: 'Numbers only, e.g. 72.5' };
+  const value = whole ? parseInt(t, 10) : parseFloat(t.replace(',', '.'));
+  if (!Number.isFinite(value) || value > MAX_NUMBER_INPUT) return { ok: false, error: 'That number is too large' };
+  return { ok: true, value };
 }
 
 // How much the − / + buttons change the weight.
