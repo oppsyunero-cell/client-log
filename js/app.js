@@ -1020,7 +1020,9 @@ async function afterChange(reason, clientId = null, coalesceKey = null) {
     if (r?.coalesced) return; // same day's logging: already counted
   } catch (err) {
     console.error('Snapshot not saved', err);
-    toast('Saved, but the automatic snapshot failed');
+    // Keep an "Undo" that is showing (e.g. after a swipe delete): the message goes next to it.
+    if (toastUndo) undoToast('Saved, but the automatic snapshot failed', toastUndo);
+    else toast('Saved, but the automatic snapshot failed');
   }
   state.changesSinceBackup += 1;
   await db.setMeta('changesSinceBackup', state.changesSinceBackup);
