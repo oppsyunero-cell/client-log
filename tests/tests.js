@@ -1,0 +1,222 @@
+// Automated checks for the data layer: validation, backup/restore, undo, client separation.
+// Open tests/ in a browser (via the local preview server) to run them.
+
+import * as db from '../js/db.js';
+import {
+  APP_ID, FORMAT_VERSION, buildBackup, validateBackup, restoreBackup,
+  undoLastImport, getImportSnapshotInfo, backupFileName, ValidationError,
+} from '../js/backup.js';
+import { convert, fmtWeight } from '../js/units.js';
+import { isDateStr } from '../js/util.js';
+
+const TEST_DB = 'client-log-test';
+const logEl = document.getElementById('log');
+const results = [];
+
+function log(line) { logEl.textContent += line + '\n'; }
+function assert(cond, msg) { if (!cond) throw new Error(msg || 'assertion failed'); }
+
+function sortDeep(v) {
+  if (Array.isArray(v)) {
+    const items = v.map(sortDeep);
+    if (items.every((x) => x && typeof x === 'object' && 'id' in x)) items.sort((a, b) => (a.id < b.id ? -1 : 1));
+    return items;
+  }
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortDeep(v[k])]));
+  }
+  return v;
+}
+function assertEqual(actual, expected, msg) {
+  const a = JSON.stringify(sortDeep(actual));
+  const e = JSON.stringify(sortDeep(expected));
+  if (a !== e) throw new Error(`${msg || 'values differ'}\n   got:  ${a.slice(0, 400)}\n   want: ${e.slice(0, 400)}`);
+}
+
+async function test(name, fn) {
+  try {
+    await fn();
+    results.push(true);
+    log(`PASS  ${name}`);
+  } catch (err) {
+    results.push(false);
+    log(`FAIL  ${name}\n      ${err.message}`);
+  }
+}
+
+async function freshDb() {
+  db.closeDB();
+  await new Promise((resolve, reject) => {
+    const req = indexedDB.deleteDatabase(TEST_DB);
+    req.onsuccess = resolve;
+    req.onerror = () => reject(req.error);
+    req.onblocked = resolve;
+  });
+  db.useDatabase(TEST_DB);
+}
+
+function sampleData(p) {
+  const a = { id: `${p}-c1`, name: `${p} Alice`, goal: 'Get stronger', phone: '', email: '', notes: 'Bad left knee', archived: false, createdAt: 1, updatedAt: 1 };
+  const b = { id: `${p}-c2`, name: `${p} Ben`, goal: '', archived: true, createdAt: 2, updatedAt: 2 };
+  return {
+    clients: [a, b],
+    workouts: [
+      { id: `${p}-w1`, clientId: a.id, date: '2026-12-01', unit: 'kg', note: 'Felt good', createdAt: 3, updatedAt: 3,
+        exercises: [{ name: 'Squat', sets: [{ reps: 5, weight: 100 }, { reps: 5, weight: 102.5 }] }] },
+      { id: `${p}-w2`, clientId: b.id, date: '2026-12-02', unit: 'lb', note: '', createdAt: 4, updatedAt: 4,
+        exercises: [{ name: 'Push-up', sets: [{ reps: 12, weight: null }] }, { name: 'Bench press', sets: [] }] },
+    ],
+    bodyweights: [
+      { id: `${p}-b1`, clientId: a.id, date: '2026-12-01', weight: 70.2, unit: 'kg', note: 'Morning', createdAt: 5 },
+      { id: `${p}-b2`, clientId: b.id, date: '2026-12-03', weight: 180, unit: 'lb', note: '', createdAt: 6 },
+    ],
+  };
+}
+
+function wrap(data, unit = 'kg') {
+  return { app: APP_ID, formatVersion: FORMAT_VERSION, exportedAt: new Date().toISOString(), settings: { unit }, data };
+}
+
+async function seed(data) {
+  for (const s of ['clients', 'workouts', 'bodyweights']) for (const r of data[s]) await db.put(s, r);
+}
+
+async function readAll() {
+  return { clients: await db.getAll('clients'), workouts: await db.getAll('workouts'), bodyweights: await db.getAll('bodyweights') };
+}
+
+// Backup file -> text -> back, exactly like saving and re-opening a real file.
+const throughFile = (obj) => JSON.parse(JSON.stringify(obj));
+
+// ---------------------------------------------------------------------------
+
+await test('Unit conversion: kg <-> lb', () => {
+  assert(Math.abs(convert(100, 'kg', 'lb') - 220.462) < 0.01, '100 kg should be about 220.46 lb');
+  assert(Math.abs(convert(convert(72.5, 'kg', 'lb'), 'lb', 'kg') - 72.5) < 1e-9, 'round trip should be exact');
+  assert(fmtWeight(102.5, 'kg') === '102.5 kg', 'same-unit formatting');
+  assert(fmtWeight(100, 'kg', 'lb') === '220.5 lb', 'converted formatting');
+});
+
+await test('Dates: invalid calendar dates are rejected', () => {
+  assert(isDateStr('2026-12-06'));
+  assert(!isDateStr('2026-02-30'));
+  assert(!isDateStr('6/12/2026'));
+});
+
+await test('Backup file name matches the .gitignore pattern', () => {
+  assert(/^client-log-backup-\d{4}-\d{2}-\d{2}\.json$/.test(backupFileName()), backupFileName());
+});
+
+await test('Validation accepts a correct backup', () => {
+  const v = validateBackup(throughFile(wrap(sampleData('x'))));
+  assert(v.ok, (v.errors || []).join('; '));
+  assertEqual(v.counts, { clients: 2, workouts: 2, bodyweights: 2 });
+});
+
+await test('Validation rejects wrong or damaged files', () => {
+  const good = () => throughFile(wrap(sampleData('x')));
+  const cases = {
+    'not an object': 'hello',
+    'another app': { ...good(), app: 'something-else' },
+    'newer format': { ...good(), formatVersion: FORMAT_VERSION + 1 },
+    'missing list': (() => { const b = good(); delete b.data.workouts; return b; })(),
+    'duplicate client id': (() => { const b = good(); b.data.clients[1].id = b.data.clients[0].id; return b; })(),
+    'client without name': (() => { const b = good(); b.data.clients[0].name = '  '; return b; })(),
+    'workout for missing client': (() => { const b = good(); b.data.workouts[0].clientId = 'nobody'; return b; })(),
+    'impossible date': (() => { const b = good(); b.data.workouts[0].date = '2026-02-30'; return b; })(),
+    'negative lifted weight': (() => { const b = good(); b.data.workouts[0].exercises[0].sets[0].weight = -5; return b; })(),
+    'fractional reps': (() => { const b = good(); b.data.workouts[0].exercises[0].sets[0].reps = 2.5; return b; })(),
+    'bad unit': (() => { const b = good(); b.data.bodyweights[0].unit = 'stone'; return b; })(),
+    'zero body weight': (() => { const b = good(); b.data.bodyweights[0].weight = 0; return b; })(),
+  };
+  for (const [name, input] of Object.entries(cases)) {
+    const v = validateBackup(input);
+    assert(!v.ok, `should reject: ${name}`);
+    assert(v.errors.length > 0, `should explain why: ${name}`);
+  }
+});
+
+await test('Export then restore gives back exactly the same data', async () => {
+  await freshDb();
+  const original = sampleData('orig');
+  await seed(original);
+  const file = throughFile(await buildBackup());
+  // Change everything, then restore the file.
+  await db.replaceAll(sampleData('other'));
+  await restoreBackup(file);
+  assertEqual(await readAll(), original, 'restored data should match the original');
+});
+
+await test('Restore rejects a bad file and leaves current data untouched', async () => {
+  await freshDb();
+  const current = sampleData('keep');
+  await seed(current);
+  const bad = throughFile(wrap(sampleData('new')));
+  bad.data.workouts[0].clientId = 'missing';
+  let threw = null;
+  try { await restoreBackup(bad); } catch (err) { threw = err; }
+  assert(threw instanceof ValidationError, 'should throw a ValidationError');
+  assertEqual(await readAll(), current, 'data should be unchanged');
+  assert((await getImportSnapshotInfo()) === null, 'no snapshot should be made for a rejected file');
+});
+
+await test('All-or-nothing: a failure part-way through rolls everything back', async () => {
+  await freshDb();
+  const current = sampleData('keep');
+  await seed(current);
+  const broken = sampleData('new');
+  broken.bodyweights.push({ clientId: 'new-c1', date: '2026-12-01', weight: 70, unit: 'kg' }); // no id -> database error
+  let threw = false;
+  try { await db.replaceAll(broken); } catch { threw = true; }
+  assert(threw, 'replaceAll should fail');
+  assertEqual(await readAll(), current, 'no partial changes should remain');
+});
+
+await test('Current data is saved automatically before restore, and Undo brings it back', async () => {
+  await freshDb();
+  const before = sampleData('before');
+  await seed(before);
+  await db.setMeta('draft:before-c1:new', { date: '2026-12-05', exercises: [] });
+  await restoreBackup(throughFile(wrap(sampleData('imported'), 'lb')));
+  assertEqual(await readAll(), sampleData('imported'), 'import should replace data');
+  assert((await db.getMeta('unit')) === 'lb', 'unit setting should come from the backup');
+  assert((await db.getMeta('draft:before-c1:new')) === null, 'old drafts should be cleared');
+  const snap = await getImportSnapshotInfo();
+  assert(snap && snap.counts.clients === 2, 'snapshot should exist');
+  await undoLastImport();
+  assertEqual(await readAll(), before, 'undo should restore the earlier data');
+  assert((await getImportSnapshotInfo()) === null, 'snapshot should be removed after undo');
+});
+
+await test('Client records stay separate', async () => {
+  await freshDb();
+  await seed(sampleData('s'));
+  const alice = await db.getByClient('workouts', 's-c1');
+  assert(alice.length === 1 && alice.every((w) => w.clientId === 's-c1'), 'only Alice\'s workouts');
+  const ben = await db.getByClient('bodyweights', 's-c2');
+  assert(ben.length === 1 && ben[0].clientId === 's-c2', 'only Ben\'s body weights');
+});
+
+await test('Deleting a client removes only their records (and from the undo copy)', async () => {
+  await freshDb();
+  await seed(sampleData('d'));
+  await restoreBackup(throughFile(wrap(sampleData('d')))); // creates an undo copy containing both clients
+  await db.setMeta('draft:d-c1:new', { exercises: [] });
+  await db.deleteClientCascade('d-c1');
+  const all = await readAll();
+  assert(all.clients.length === 1 && all.clients[0].id === 'd-c2', 'other client kept');
+  assert(all.workouts.every((w) => w.clientId === 'd-c2') && all.workouts.length === 1, 'workouts cleaned');
+  assert(all.bodyweights.every((b) => b.clientId === 'd-c2') && all.bodyweights.length === 1, 'body weights cleaned');
+  assert((await db.getMeta('draft:d-c1:new')) === null, 'draft removed');
+  const snap = await db.get('snapshots', 'before-import');
+  assert(!snap.backup.data.clients.some((c) => c.id === 'd-c1'), 'removed from undo copy');
+});
+
+// ---------------------------------------------------------------------------
+
+await freshDb();
+db.closeDB();
+const failed = results.filter((r) => !r).length;
+const resultEl = document.getElementById('result');
+resultEl.textContent = failed ? `FAILED: ${failed} of ${results.length} tests` : `ALL ${results.length} TESTS PASSED`;
+resultEl.className = failed ? 'fail' : 'pass';

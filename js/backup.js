@@ -1,0 +1,195 @@
+// backup.js — Export, Import (restore) and Undo last import.
+//
+// A backup file is plain JSON that looks like:
+//   { "app": "client-log", "formatVersion": 1, "exportedAt": "...",
+//     "settings": { "unit": "kg" },
+//     "data": { "clients": [...], "workouts": [...], "bodyweights": [...] } }
+//
+// It contains client data and is NOT encrypted.
+
+import * as db from './db.js';
+import { isDateStr, todayStr } from './util.js';
+import { UNITS } from './units.js';
+
+export const APP_ID = 'client-log';
+export const FORMAT_VERSION = 1;
+const SNAPSHOT_ID = 'before-import';
+const MAX_ERRORS = 20;
+
+export async function buildBackup() {
+  const [clients, workouts, bodyweights, unit] = await Promise.all([
+    db.getAll('clients'), db.getAll('workouts'), db.getAll('bodyweights'), db.getMeta('unit', 'kg'),
+  ]);
+  return {
+    app: APP_ID,
+    formatVersion: FORMAT_VERSION,
+    exportedAt: new Date().toISOString(),
+    settings: { unit },
+    data: { clients, workouts, bodyweights },
+  };
+}
+
+// client-log-backup-2026-12-06.json  (this pattern is blocked in .gitignore)
+export function backupFileName(d = new Date()) {
+  return `client-log-backup-${todayStr(d)}.json`;
+}
+
+export function backupToFile(backup, name = backupFileName()) {
+  return new File([JSON.stringify(backup, null, 1)], name, { type: 'application/json' });
+}
+
+// On a phone, opens the share sheet ("Save to Files"). Elsewhere, downloads the file.
+// Returns 'shared' or 'downloaded'. Throws AbortError if the person cancels.
+export async function saveFile(file) {
+  const touch = window.matchMedia('(pointer: coarse)').matches;
+  if (touch && navigator.canShare) {
+    const asText = new File([file], file.name, { type: 'text/plain' });
+    for (const f of [file, asText]) {
+      if (navigator.canShare({ files: [f] })) {
+        await navigator.share({ files: [f] });
+        return 'shared';
+      }
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return 'downloaded';
+}
+
+export async function markBackedUp() {
+  await db.setMeta('lastBackupAt', Date.now());
+  await db.setMeta('workoutsSinceBackup', 0);
+}
+
+// ---------- Checking a backup file before it is used ----------
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isId = (v) => typeof v === 'string' && v.length > 0;
+const isOptText = (v) => v == null || typeof v === 'string';
+const isOptCount = (v) => v == null || (Number.isInteger(v) && v >= 0);
+const isOptAmount = (v) => v == null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+
+// Checks the WHOLE file. Returns { ok: true, data, unit, counts, exportedAt }
+// or { ok: false, errors: [...plain-English problems] }.
+export function validateBackup(obj) {
+  const fail = (errors) => ({ ok: false, errors });
+  if (!isObj(obj) || obj.app !== APP_ID) return fail(['This is not a Client Log backup file.']);
+  if (typeof obj.formatVersion !== 'number' || obj.formatVersion < 1) return fail(['The backup has no valid format version.']);
+  if (obj.formatVersion > FORMAT_VERSION) {
+    return fail([`This backup was made by a newer version of the app (format ${obj.formatVersion}). Update the app, then try again.`]);
+  }
+  const d = obj.data;
+  if (!isObj(d)) return fail(['The backup contains no data section.']);
+  const missing = ['clients', 'workouts', 'bodyweights'].filter((k) => !Array.isArray(d[k]));
+  if (missing.length) return fail(missing.map((k) => `The "${k}" list is missing.`));
+
+  const errors = [];
+  const add = (msg) => errors.push(msg);
+
+  const clientIds = new Set();
+  d.clients.forEach((c, i) => {
+    const where = `Client ${i + 1}`;
+    if (!isObj(c)) return add(`${where} is not a valid record.`);
+    if (!isId(c.id)) add(`${where} has no ID.`);
+    else if (clientIds.has(c.id)) add(`${where} has the same ID as another client.`);
+    else clientIds.add(c.id);
+    if (typeof c.name !== 'string' || !c.name.trim()) add(`${where} has no name.`);
+    for (const f of ['goal', 'phone', 'email', 'notes']) {
+      if (!isOptText(c[f])) add(`${where} has an invalid ${f}.`);
+    }
+    if (c.archived != null && typeof c.archived !== 'boolean') add(`${where} has an invalid archived flag.`);
+  });
+
+  const checkOwned = (rec, where, ids) => {
+    if (!isObj(rec)) { add(`${where} is not a valid record.`); return false; }
+    if (!isId(rec.id)) add(`${where} has no ID.`);
+    else if (ids.has(rec.id)) add(`${where} has the same ID as another record.`);
+    else ids.add(rec.id);
+    if (!clientIds.has(rec.clientId)) add(`${where} belongs to a client that isn't in the file.`);
+    if (!isDateStr(rec.date)) add(`${where} has an invalid date.`);
+    if (!UNITS.includes(rec.unit)) add(`${where} has an invalid unit (must be kg or lb).`);
+    if (!isOptText(rec.note)) add(`${where} has an invalid note.`);
+    return true;
+  };
+
+  const workoutIds = new Set();
+  d.workouts.forEach((w, i) => {
+    const where = `Workout ${i + 1}`;
+    if (!checkOwned(w, where, workoutIds)) return;
+    if (!Array.isArray(w.exercises)) return add(`${where} has no exercise list.`);
+    w.exercises.forEach((ex, j) => {
+      const exWhere = `${where}, exercise ${j + 1}`;
+      if (!isObj(ex)) return add(`${exWhere} is not valid.`);
+      if (typeof ex.name !== 'string' || !ex.name.trim()) add(`${exWhere} has no name.`);
+      if (!Array.isArray(ex.sets)) return add(`${exWhere} has no set list.`);
+      ex.sets.forEach((s, k) => {
+        if (!isObj(s)) return add(`${exWhere}, set ${k + 1} is not valid.`);
+        if (!isOptCount(s.reps)) add(`${exWhere}, set ${k + 1} has invalid reps.`);
+        if (!isOptAmount(s.weight)) add(`${exWhere}, set ${k + 1} has an invalid weight.`);
+      });
+    });
+  });
+
+  const bodyIds = new Set();
+  d.bodyweights.forEach((b, i) => {
+    const where = `Body-weight entry ${i + 1}`;
+    if (!checkOwned(b, where, bodyIds)) return;
+    if (typeof b.weight !== 'number' || !Number.isFinite(b.weight) || b.weight <= 0) add(`${where} has an invalid weight.`);
+  });
+
+  if (errors.length) {
+    const shown = errors.slice(0, MAX_ERRORS);
+    if (errors.length > MAX_ERRORS) shown.push(`…and ${errors.length - MAX_ERRORS} more problems.`);
+    return fail(shown);
+  }
+  return {
+    ok: true,
+    data: { clients: d.clients, workouts: d.workouts, bodyweights: d.bodyweights },
+    unit: UNITS.includes(obj.settings?.unit) ? obj.settings.unit : null,
+    exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : null,
+    counts: { clients: d.clients.length, workouts: d.workouts.length, bodyweights: d.bodyweights.length },
+  };
+}
+
+export class ValidationError extends Error {
+  constructor(errors) {
+    super('The backup file has problems, so nothing was changed.');
+    this.errors = errors;
+  }
+}
+
+// Restore in three steps:
+//   1. Check the whole file. If anything is wrong, stop. Nothing changes.
+//   2. Save a copy of what's on the phone now (for "Undo last import").
+//   3. Replace everything in one all-or-nothing transaction.
+export async function restoreBackup(obj) {
+  const v = validateBackup(obj);
+  if (!v.ok) throw new ValidationError(v.errors);
+  const current = await buildBackup();
+  await db.put('snapshots', { id: SNAPSHOT_ID, createdAt: Date.now(), backup: current });
+  await db.replaceAll(v.data);
+  if (v.unit) await db.setMeta('unit', v.unit);
+  return v.counts;
+}
+
+export async function getImportSnapshotInfo() {
+  const snap = await db.get('snapshots', SNAPSHOT_ID);
+  if (!snap) return null;
+  const d = snap.backup.data;
+  return { createdAt: snap.createdAt, counts: { clients: d.clients.length, workouts: d.workouts.length, bodyweights: d.bodyweights.length } };
+}
+
+// Puts back the data saved just before the last import (also all-or-nothing).
+export async function undoLastImport() {
+  const snap = await db.get('snapshots', SNAPSHOT_ID);
+  if (!snap) throw new Error('There is no import to undo.');
+  await db.replaceAll(snap.backup.data);
+  if (UNITS.includes(snap.backup.settings?.unit)) await db.setMeta('unit', snap.backup.settings.unit);
+  await db.del('snapshots', SNAPSHOT_ID);
+}

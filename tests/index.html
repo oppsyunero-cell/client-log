@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Client Log — tests</title>
+  <style>
+    body { font-family: system-ui, sans-serif; padding: 16px; }
+    #result { font-size: 22px; font-weight: 700; margin-bottom: 12px; }
+    #result.pass { color: #0f766e; }
+    #result.fail { color: #b91c1c; }
+    pre { white-space: pre-wrap; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <p>These tests use a separate test database. Your real client data is not touched.</p>
+  <div id="result">Running…</div>
+  <pre id="log"></pre>
+  <script type="module" src="tests.js"></script>
+</body>
+</html>

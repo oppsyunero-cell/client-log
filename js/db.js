@@ -1,0 +1,168 @@
+// db.js — everything that reads or writes the phone's database (IndexedDB).
+//
+// The database has five "stores" (think: tables):
+//   clients      one record per client
+//   workouts     one record per workout, tagged with clientId
+//   bodyweights  one record per weigh-in, tagged with clientId
+//   meta         small settings: preferred unit, last backup date, drafts...
+//   snapshots    the automatic copy saved before an import (for "Undo last import")
+
+const DB_VERSION = 1;
+let dbName = 'client-log';
+let dbPromise = null;
+
+// Tests use a separate database so they never touch real data.
+export function useDatabase(name) {
+  closeDB();
+  dbName = name;
+}
+
+export function closeDB() {
+  if (dbPromise) dbPromise.then((d) => d.close()).catch(() => {});
+  dbPromise = null;
+}
+
+export function openDB() {
+  if (!dbPromise) {
+    dbPromise = new Promise((resolve, reject) => {
+      const req = indexedDB.open(dbName, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const d = req.result;
+        d.createObjectStore('clients', { keyPath: 'id' });
+        d.createObjectStore('workouts', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+        d.createObjectStore('bodyweights', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+        d.createObjectStore('meta', { keyPath: 'key' });
+        d.createObjectStore('snapshots', { keyPath: 'id' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+      req.onblocked = () => reject(new Error('The database is busy. Close other tabs of this app and try again.'));
+    });
+    dbPromise.catch(() => { dbPromise = null; });
+  }
+  return dbPromise;
+}
+
+// Resolves when a transaction has been fully written to disk; rejects if it failed.
+function finished(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('The change was cancelled.'));
+  });
+}
+
+function result(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function getAll(store) {
+  const d = await openDB();
+  return result(d.transaction(store).objectStore(store).getAll());
+}
+
+export async function get(store, id) {
+  const d = await openDB();
+  return result(d.transaction(store).objectStore(store).get(id));
+}
+
+export async function count(store) {
+  const d = await openDB();
+  return result(d.transaction(store).objectStore(store).count());
+}
+
+// All records in a store that belong to one client.
+export async function getByClient(store, clientId) {
+  const d = await openDB();
+  return result(d.transaction(store).objectStore(store).index('clientId').getAll(clientId));
+}
+
+export async function put(store, value) {
+  const d = await openDB();
+  const tx = d.transaction(store, 'readwrite');
+  const done = finished(tx);
+  tx.objectStore(store).put(value);
+  await done;
+  return value;
+}
+
+export async function del(store, id) {
+  const d = await openDB();
+  const tx = d.transaction(store, 'readwrite');
+  const done = finished(tx);
+  tx.objectStore(store).delete(id);
+  await done;
+}
+
+export async function getMeta(key, fallback = null) {
+  const rec = await get('meta', key);
+  return rec ? rec.value : fallback;
+}
+
+export function setMeta(key, value) {
+  return put('meta', { key, value });
+}
+
+export function delMeta(key) {
+  return del('meta', key);
+}
+
+// Deletes a client and every workout, weigh-in and draft that belongs to them,
+// in one transaction: either all of it is deleted or none of it is.
+// Also removes the client from the "before import" copy, so "delete permanently"
+// really is permanent.
+export async function deleteClientCascade(clientId) {
+  const d = await openDB();
+  const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'meta', 'snapshots'], 'readwrite');
+  const done = finished(tx);
+  tx.objectStore('clients').delete(clientId);
+  for (const s of ['workouts', 'bodyweights']) {
+    const store = tx.objectStore(s);
+    const req = store.index('clientId').openKeyCursor(IDBKeyRange.only(clientId));
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (cursor) {
+        store.delete(cursor.primaryKey);
+        cursor.continue();
+      }
+    };
+  }
+  tx.objectStore('meta').delete(IDBKeyRange.bound(`draft:${clientId}:`, `draft:${clientId}:￿`));
+  const snapStore = tx.objectStore('snapshots');
+  const snapReq = snapStore.get('before-import');
+  snapReq.onsuccess = () => {
+    const snap = snapReq.result;
+    if (!snap) return;
+    const data = snap.backup.data;
+    data.clients = data.clients.filter((c) => c.id !== clientId);
+    data.workouts = data.workouts.filter((w) => w.clientId !== clientId);
+    data.bodyweights = data.bodyweights.filter((b) => b.clientId !== clientId);
+    snapStore.put(snap);
+  };
+  await done;
+}
+
+// Replaces ALL clients, workouts and body weights in a single transaction.
+// If anything goes wrong part-way, the database rolls back and keeps the old data.
+// Unsaved workout drafts are cleared too, since they may not match the new data.
+export async function replaceAll(data) {
+  const d = await openDB();
+  const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'meta'], 'readwrite');
+  const done = finished(tx);
+  try {
+    for (const s of ['clients', 'workouts', 'bodyweights']) {
+      const store = tx.objectStore(s);
+      store.clear();
+      for (const rec of data[s]) store.put(rec);
+    }
+    tx.objectStore('meta').delete(IDBKeyRange.bound('draft:', 'draft:￿'));
+  } catch (err) {
+    try { tx.abort(); } catch { /* already aborted */ }
+    await done.catch(() => {});
+    throw err;
+  }
+  await done;
+}

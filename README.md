@@ -1,0 +1,102 @@
+# Client Log
+
+A workout and body-weight log for one personal trainer and many clients.
+It runs in the phone's browser, installs on the home screen, and works offline.
+There are no accounts and no server. **All client data stays on your phone.**
+
+See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
+
+---
+
+## Where your data lives
+
+- Data is saved in your phone's built-in browser database (called **IndexedDB**), inside the installed app.
+- The website (GitHub Pages) only delivers the app's code. It never receives client data.
+- iPhone can clear web-app storage if the phone runs very low on space, and a lost phone loses everything on it.
+  **Your backups are the real safety net.**
+
+## Backups
+
+- **Export:** Settings → **Export backup** → in the share sheet choose **Save to Files** → pick a private folder (e.g. iCloud Drive → "Client Log Backups").
+- The file is named `client-log-backup-YYYY-MM-DD.json`. It contains client names, contact details, notes, workouts and body weight. **It is not encrypted.** Don't email it or send it in chat apps.
+- The main screen always shows **"Last backup: X days ago"**. It turns amber after 7 days, and the app asks you to back up after every 5 logged workouts.
+- **Import:** Settings → **Import backup…** → choose the file. The app checks the whole file first, saves your current data, then replaces everything in one go. If anything is wrong, nothing changes.
+- **Undo last import** (in Settings) puts back what was on the phone before the import.
+- Backup files are listed in `.gitignore`, so even if one ends up in this folder, git will never upload it.
+
+---
+
+## Put it online for free (GitHub Pages)
+
+You only do this once.
+
+1. **Create a GitHub account** at <https://github.com> (free), if you haven't already.
+2. **Create an empty repository:** click **+** (top right) → **New repository**.
+   - Name: `client-log`
+   - Visibility: **Public** (free GitHub Pages needs this; the code contains no client data).
+   - Do **not** tick "Add a README". Click **Create repository**.
+3. **Upload the code.** In a terminal in this folder, run:
+   ```
+   git remote add origin https://github.com/oppsyunero-cell/client-log.git
+   git push -u origin main
+   ```
+   A browser window will ask you to sign in to GitHub the first time.
+4. **Turn on Pages:** on the repository page go to **Settings → Pages**.
+   Under "Build and deployment", set **Source: Deploy from a branch**, **Branch: main**, folder **/ (root)**, then **Save**.
+5. Wait 1–2 minutes. Your app will be at:
+   **https://oppsyunero-cell.github.io/client-log/**
+
+## Install it on your iPhone
+
+1. Open **Safari** (it must be Safari) and go to `https://oppsyunero-cell.github.io/client-log/`.
+2. Tap the **Share** button (square with an arrow), scroll down, tap **Add to Home Screen**, then **Add**.
+3. **Open Client Log from the home-screen icon.** From now on, always use the icon, not Safari.
+   On iPhone, Safari and the home-screen app keep **separate** data.
+4. In the app, open **Settings** (⚙) and check "Storage on this phone":
+   it should say it's running as an installed app.
+5. **Test a backup once:** add a client, tap **Export backup** → Save to Files.
+   Then **Import backup…** that same file and confirm the client is still there.
+6. Turn on airplane mode and open the app to confirm it works offline.
+
+## Updating the app later
+
+After changing files, run:
+```
+git add -A
+git commit -m "Describe the change"
+git push
+```
+GitHub Pages updates in a minute or two. The phone shows the new version the **second** time you open the app
+(the first open uses the saved offline copy and downloads the update in the background).
+If you add or rename app files, also update the file list and version in `sw.js`.
+
+---
+
+## Preview and test on your computer
+
+Requires [Node.js](https://nodejs.org) (free).
+
+```
+node serve.mjs
+```
+- App: <http://localhost:8080>
+- Automated data-safety tests: <http://localhost:8080/tests/> (uses a separate test database)
+
+Data you enter in the computer preview stays in that browser only.
+
+## Files
+
+| File | What it does |
+|---|---|
+| `index.html` | The page: top bar, bottom navigation, and where screens are drawn |
+| `css/styles.css` | Look and layout (phone first, large buttons) |
+| `js/app.js` | All screens and what happens when you tap things |
+| `js/db.js` | Saving and loading data on the phone (IndexedDB) |
+| `js/backup.js` | Export, import checks, all-or-nothing restore, undo |
+| `js/units.js` | kg / lb conversion for display |
+| `js/util.js` | Small helpers for dates and safe text |
+| `sw.js` | Service worker: keeps the app working offline |
+| `manifest.webmanifest` | App name, icon and colours for "Add to Home Screen" |
+| `icons/` | App icons (made by `tools/make-icons.mjs`) |
+| `tests/` | Automated tests for the data and backup logic |
+| `serve.mjs` | Local preview server for your computer |

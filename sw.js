@@ -1,0 +1,63 @@
+// sw.js — the "service worker": keeps a copy of the app's files on the phone
+// so the app opens instantly and works with no signal.
+//
+// Strategy ("stale-while-revalidate"): always open from the saved copy straight away,
+// and quietly fetch a fresh copy in the background for next time.
+// So after you publish an update, the phone shows it the SECOND time the app is opened.
+//
+// If you add, rename or remove an app file, update APP_FILES and bump CACHE (v1 -> v2).
+// This only affects the app's code. Client data lives in IndexedDB and is never touched here.
+
+const CACHE = 'client-log-v1';
+const APP_FILES = [
+  './',
+  './index.html',
+  './css/styles.css',
+  './js/app.js',
+  './js/db.js',
+  './js/backup.js',
+  './js/units.js',
+  './js/util.js',
+  './manifest.webmanifest',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/apple-touch-icon.png',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(APP_FILES)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin || url.pathname.includes('/tests/')) return;
+  const cacheKey = req.mode === 'navigate' ? './index.html' : req;
+
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const cached = await cache.match(cacheKey, { ignoreSearch: true });
+    const fresh = fetch(req)
+      .then((res) => {
+        if (res.ok && !res.redirected) cache.put(cacheKey, res.clone());
+        return res;
+      })
+      .catch(() => null);
+    if (cached) {
+      event.waitUntil(fresh);
+      return cached;
+    }
+    return (await fresh) || new Response('You are offline and this page has not been saved yet.', {
+      status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+  })());
+});
