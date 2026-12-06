@@ -6,6 +6,7 @@
 // So after you publish an update, the phone shows it the SECOND time the app is opened.
 //
 // If you add, rename or remove an app file, update APP_FILES and bump CACHE (v1 -> v2).
+// Bump APP_BUILD in js/app.js to the same name (a test checks they match).
 // This only affects the app's code. Client data lives in IndexedDB and is never touched here.
 
 const CACHE = 'client-log-v10';
@@ -41,6 +42,11 @@ self.addEventListener('activate', (event) => {
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
+});
+
+// The app asks which version this is (to offer "Update ready" if it is newer than the page).
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'version?') event.source?.postMessage({ type: 'version', version: CACHE });
 });
 
 self.addEventListener('fetch', (event) => {

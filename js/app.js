@@ -66,6 +66,24 @@ let renderCount = 0;
 let lastHash = '';
 let busy = false;        // stops double-taps from saving twice
 
+// Updates: a new version's service worker downloads all its files, then takes over this page.
+// If an older version was running (not the very first install), show "Update ready".
+// Listened for first thing, before start-up waits for anything, so the moment can't be missed.
+// It may even have taken over before this code ran: so the app also asks the service worker
+// which version it is, and if that isn't this one, shows the banner too.
+// APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
+const APP_BUILD = 'client-log-v10';
+if ('serviceWorker' in navigator) {
+  const hadOldVersion = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadOldVersion) updateBannerEl.hidden = false;
+  });
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'version' && e.data.version !== APP_BUILD) updateBannerEl.hidden = false;
+  });
+  navigator.serviceWorker.controller?.postMessage({ type: 'version?' });
+}
+
 start();
 
 // ===================================================================
@@ -111,12 +129,6 @@ async function start() {
   if (!location.hash) history.replaceState(null, '', '#/clients');
   await render();
   if ('serviceWorker' in navigator) {
-    // A new version: the service worker downloads all its files, then takes over this page.
-    // If an older version was running (not the very first install), offer to reload.
-    const hadOldVersion = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (hadOldVersion) updateBannerEl.hidden = false;
-    });
     navigator.serviceWorker.register('./sw.js')
       .then((reg) => { swRegistration = reg; })
       .catch((err) => console.warn('Offline mode unavailable:', err));

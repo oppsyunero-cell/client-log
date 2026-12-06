@@ -948,6 +948,15 @@ await test('Update: existing sessions, sets, workouts and settings are unchanged
   assert(w5.note === was.note && w5.date === was.date && w5.createdAt === was.createdAt, 'note, date, creation time kept');
 });
 
+await test('Update check: the app\'s build name matches the service worker\'s cache name', async () => {
+  const sw = await (await fetch('../sw.js', { cache: 'no-store' })).text();
+  const app = await (await fetch('../js/app.js', { cache: 'no-store' })).text();
+  const cache = sw.match(/const CACHE = '([^']+)'/)?.[1];
+  const build = app.match(/const APP_BUILD = '([^']+)'/)?.[1];
+  assert(cache && cache === build, `sw.js CACHE (${cache}) and app.js APP_BUILD (${build}) must be the same, or "Update ready" would show every time`);
+  assert(sw.includes("'./fonts/InterVariable.woff2'"), 'the font is saved for offline use');
+});
+
 await test('Default rest time is in backups; older backups keep the current one', async () => {
   await freshDb();
   await seed(sampleData('d'));
