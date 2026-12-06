@@ -3,7 +3,10 @@
 // A backup file is plain JSON that looks like:
 //   { "app": "client-log", "formatVersion": 1, "exportedAt": "...",
 //     "settings": { "unit": "kg" },
-//     "data": { "clients": [...], "workouts": [...], "bodyweights": [...] } }
+//     "data": { "clients": [...], "workouts": [...], "bodyweights": [...], "plans": [...] } }
+//
+// "workouts" are logged sessions; "plans" are saved workout plans (Push, Pull...).
+// Format 1 files (made before workout plans existed) have no "plans" and still import.
 //
 // It contains client data and is NOT encrypted.
 
@@ -12,7 +15,7 @@ import { isDateStr, todayStr, daysSinceTimestamp } from './util.js';
 import { UNITS } from './units.js';
 
 export const APP_ID = 'client-log';
-export const FORMAT_VERSION = 1;
+export const FORMAT_VERSION = 2;
 const SNAPSHOT_ID = 'before-import'; // the undo copy saved before any restore
 const MAX_ERRORS = 20;
 export const AUTO_SNAPSHOT_LIMIT = 10;
@@ -20,15 +23,15 @@ export const REMIND_AFTER_CHANGES = 10;
 export const REMIND_AFTER_DAYS = 7;
 
 export async function buildBackup() {
-  const [clients, workouts, bodyweights, unit] = await Promise.all([
-    db.getAll('clients'), db.getAll('workouts'), db.getAll('bodyweights'), db.getMeta('unit', 'kg'),
+  const [clients, workouts, bodyweights, plans, unit] = await Promise.all([
+    db.getAll('clients'), db.getAll('workouts'), db.getAll('bodyweights'), db.getAll('plans'), db.getMeta('unit', 'kg'),
   ]);
   return {
     app: APP_ID,
     formatVersion: FORMAT_VERSION,
     exportedAt: new Date().toISOString(),
     settings: { unit },
-    data: { clients, workouts, bodyweights },
+    data: { clients, workouts, bodyweights, plans },
   };
 }
 
@@ -113,7 +116,9 @@ export async function ensureBaselineSnapshot() {
   return true;
 }
 
-const countsOf = (data) => ({ clients: data.clients.length, workouts: data.workouts.length, bodyweights: data.bodyweights.length });
+const countsOf = (data) => ({
+  clients: data.clients.length, workouts: data.workouts.length, bodyweights: data.bodyweights.length, plans: (data.plans || []).length,
+});
 
 // Newest first: [{ id, createdAt, reason, counts }]
 export async function listAutoSnapshots() {
@@ -152,6 +157,8 @@ export function validateBackup(obj) {
   if (!isObj(d)) return fail(['The backup contains no data section.']);
   const missing = ['clients', 'workouts', 'bodyweights'].filter((k) => !Array.isArray(d[k]));
   if (missing.length) return fail(missing.map((k) => `The "${k}" list is missing.`));
+  if (d.plans != null && !Array.isArray(d.plans)) return fail(['The "plans" list is not valid.']);
+  const plans = d.plans || []; // files from before workout plans existed have none
 
   const errors = [];
   const add = (msg) => errors.push(msg);
@@ -207,6 +214,19 @@ export function validateBackup(obj) {
     if (typeof b.weight !== 'number' || !Number.isFinite(b.weight) || b.weight <= 0) add(`${where} has an invalid weight.`);
   });
 
+  const planIds = new Set();
+  plans.forEach((p, i) => {
+    const where = `Workout plan ${i + 1}`;
+    if (!isObj(p)) return add(`${where} is not a valid record.`);
+    if (!isId(p.id)) add(`${where} has no ID.`);
+    else if (planIds.has(p.id)) add(`${where} has the same ID as another workout plan.`);
+    else planIds.add(p.id);
+    if (!clientIds.has(p.clientId)) add(`${where} belongs to a client that isn't in the file.`);
+    if (typeof p.name !== 'string' || !p.name.trim()) add(`${where} has no name.`);
+    if (!Array.isArray(p.exercises) || p.exercises.some((n) => typeof n !== 'string' || !n.trim())) add(`${where} has an invalid exercise list.`);
+    if (p.order != null && (typeof p.order !== 'number' || !Number.isFinite(p.order))) add(`${where} has an invalid position.`);
+  });
+
   if (errors.length) {
     const shown = errors.slice(0, MAX_ERRORS);
     if (errors.length > MAX_ERRORS) shown.push(`…and ${errors.length - MAX_ERRORS} more problems.`);
@@ -214,10 +234,10 @@ export function validateBackup(obj) {
   }
   return {
     ok: true,
-    data: { clients: d.clients, workouts: d.workouts, bodyweights: d.bodyweights },
+    data: { clients: d.clients, workouts: d.workouts, bodyweights: d.bodyweights, plans },
     unit: UNITS.includes(obj.settings?.unit) ? obj.settings.unit : null,
     exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : null,
-    counts: { clients: d.clients.length, workouts: d.workouts.length, bodyweights: d.bodyweights.length },
+    counts: { clients: d.clients.length, workouts: d.workouts.length, bodyweights: d.bodyweights.length, plans: plans.length },
   };
 }
 

@@ -21,8 +21,12 @@ Clients do not log in. No accounts, no backend server. Installable web app (PWA)
 Dark, native-iPhone style: black background, dark grey rounded cards, iPhone system font, large bold titles, one green accent (main buttons, selected tab), yellow for highlighted numbers such as volume.
 
 ### Always visible (bottom of every screen)
-- **Client bar:** the current client's name with a ⌃⌄ switcher (opens a searchable client list), and a green **Log Workout** pill. While a workout is open, the pill becomes **Save**. This is the only client switcher.
-- **Floating tab bar:** **Clients · Workouts · Progress · Settings**; the selected tab is green.
+- **Client bar:** the current client's name with a ⌃⌄ switcher (opens a searchable client list), and a green **Log Session** pill. While a workout is open, the pill becomes **Save**. This is the only client switcher.
+- **Floating tab bar:** **Clients · Workouts · Sessions · Progress**; the selected tab is green. **Settings** is the ⚙ gear in the top-right corner.
+
+### Names
+- **Workout** = a saved plan of exercises for a client (Push, Pull, Legs, Upper, Lower).
+- **Session** = one day’s logged training.
 
 ### Clients tab (main screen)
 - **"Last backup: X days ago"** line at the top, with a **Back up now** button. It turns amber after 7 days, or if there has never been a backup.
@@ -36,12 +40,17 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 - Recent workouts and body-weight entries.
 - **Archive** hides a client. **Delete permanently** asks for confirmation, then deletes the client and all their records.
 
-### Workouts tab (for the selected client)
-- Workout history, newest first. Tap one to view or edit it.
-- **+ New workout** starts a blank workout.
-- **Repeat last workout** (also on the client profile) opens a new workout pre-filled with the client's most recent exercises, sets, reps and weights, dated today.
+### Workouts tab (saved plans, for the selected client)
+- The client’s workouts (name and exercise count), **+ New workout**, **Reorder** (↑ ↓), and **All exercises** (every exercise the client has logged).
+- **Workout screen:** its exercises, each with when the client last did it (“Today”, “Yesterday”, “2w ago”, “Never”), and **Start this workout**, which opens Log Session filled with these exercises and the sets from last time.
+- **Edit workout:** rename, reorder exercises (↑ ↓), remove them, and add them with a search box that suggests names this client has logged before (or adds a new name). Delete workout.
+- **Exercise history:** a **Compared to previous** card (latest session vs the one before: sets, reps, volume, weight per rep, each with change and %; green ▲ better, red ▼ worse, grey no change), then every set grouped by date, newest first (large green reps, orange weight). A **+** button logs a set for today (added to today’s session, or starts one).
 
-### Workout logger
+### Sessions tab (for the selected client)
+- Session history grouped by month, newest first. Tap one to view or edit it.
+- **Repeat last session** (also on the client profile) opens a new session pre-filled with the client's most recent exercises, sets, reps and weights, dated today.
+
+### Session logger
 - A banner that stays at the top: "Logging for: **Sarah M.**"
 - Date (defaults to today).
 - One card per exercise. The name field suggests exercise names used before.
@@ -54,9 +63,9 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 ### Progress tab (for the selected client)
 - **Stats grid:** sessions, sets and volume this month, plus latest body weight.
 - **Week strip:** Mon–Sun, trained days in green; ‹ › to step back through weeks.
-- **Workouts tab** lists workouts grouped by month, each row showing date, exercise count and total volume (reps × weight).
+- **Sessions tab** lists sessions grouped by month, each row showing date, exercise count and total volume (reps × weight).
 - **Body weight:** list of entries (newest first) with the change from the previous entry, and **+ Add entry** (date, weight, optional note).
-- **Exercises:** pick an exercise to see every session: date, heaviest set, and all sets.
+- **Exercises:** the client’s logged exercises; tap one for its Exercise history.
 - Body weight and lifted weight are stored and shown completely separately.
 
 ### Settings
@@ -66,7 +75,7 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 
 ## 2. Main flow at the gym
 
-Open the app → tap the client chip → pick the client → **Workouts → + New workout** → add exercises and sets with +/− → **Save**.
+Open the app → tap the client chip → pick the client → **Workouts → Push → Start this workout** (or **Log Session** for a blank one) → adjust sets with +/− → **Save**.
 
 ## 3. Tech choices
 
@@ -83,13 +92,15 @@ Open the app → tap the client chip → pick the client → **Workouts → + Ne
 
 ### Where data lives
 - **On the phone only**, in the browser's built-in database (IndexedDB). The website contains only the app's code.
-- Every workout and weigh-in is tagged with its client; every screen shows only the selected client's records.
+- Every session, workout and weigh-in is tagged with its client; every screen shows only the selected client's records.
+- **Database versions:** version 2 added the workouts store. The upgrade only adds it; existing records are not touched (a test opens a real-shaped version-1 database and checks every record survives). Sessions keep their original storage name (`workouts`) so no data needs converting.
+- **Backup format 2** includes workouts (`plans`). Format-1 files (no workouts) still import.
 
 ### Storage loss (the phone's copy is not guaranteed)
 iPhone storage for web apps is "best effort": iOS may clear it under storage pressure, and a lost or reset phone loses it. **Backups are the real safety net.**
 - The app asks for **persistent storage** at start-up. If the phone says no (or doesn't support it), a warning is shown on the main screen and in Settings.
 - **"Last backup: X days ago"** is always shown on the main screen.
-- **Automatic snapshots:** after every change to a client, workout or body weight, the app saves a snapshot inside itself and keeps the last 10. Settings → **Restore a snapshot** restores one all-or-nothing (with **Undo last restore**). Snapshots stay on the phone, so they don't replace backup files.
+- **Automatic snapshots:** after every change to a client, session, workout or body weight, the app saves a snapshot inside itself and keeps the last 10. Settings → **Restore a snapshot** restores one all-or-nothing (with **Undo last restore**). Snapshots stay on the phone, so they don't replace backup files.
 - **One-tap backup file:** "Back up now" opens the share sheet (choose Save to Files). If iPhone reports it was cancelled, the app asks "Did you save the file?" and only updates Last backup on Yes. **Download backup file** is a fallback.
 - **Reminder:** after **10 changes or 7 days** since the last backup file, whichever comes first, the banner turns orange; the app asks at every 10th change and once a day on opening.
 - The app warns if it is open in Safari instead of the installed home-screen app.

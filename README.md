@@ -8,6 +8,11 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 
 ---
 
+## Names in the app
+
+- **Workout**: a saved plan for a client, such as Push, Pull or Legs. Tap **Start this workout** to log it.
+- **Session**: one day’s logged training (the green **Log Session** button).
+
 ## Where your data lives
 
 - Data is saved in your phone's built-in browser database (called **IndexedDB**), inside the installed app.
@@ -20,8 +25,8 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 - **Back up now** (main screen or Settings) → in the share sheet choose **Save to Files** → pick a private folder (e.g. iCloud Drive → "Client Log Backups") → Save.
   If iPhone says it was cancelled, the app asks "Did you save the file?". Answer honestly: Last backup only updates on Yes.
   If the share sheet doesn't work, use **Download backup file** in Settings.
-- **Automatic snapshots:** the app also saves a snapshot inside itself after every change and keeps the last 10 (Settings → **Restore a snapshot**). They protect against mistakes, not against losing the phone, so keep making backup files.
-- The file is named `client-log-backup-YYYY-MM-DD.json`. It contains client names, contact details, notes, workouts and body weight. **It is not encrypted.** Don't email it or send it in chat apps.
+- **Automatic snapshots:** the app also saves a snapshot inside itself after every change (client, session, workout or body weight) and keeps the last 10 (Settings → **Restore a snapshot**). They protect against mistakes, not against losing the phone, so keep making backup files.
+- The file is named `client-log-backup-YYYY-MM-DD.json`. It contains client names, contact details, notes, sessions, workouts and body weight. **It is not encrypted.** Don't email it or send it in chat apps.
 - The main screen always shows **"Last backup: X days ago"**. It turns orange after 10 changes or 7 days, whichever comes first, and the app reminds you.
 - **Import:** Settings → **Import backup…** → choose the file. The app checks the whole file first, saves your current data, then replaces everything in one go. If anything is wrong, nothing changes.
 - **Undo last restore** (in Settings) puts back what was in the app before the last import or snapshot restore.
@@ -55,9 +60,9 @@ You only do this once.
 2. Tap the **Share** button (square with an arrow), scroll down, tap **Add to Home Screen**, then **Add**.
 3. **Open Client Log from the home-screen icon.** From now on, always use the icon, not Safari.
    On iPhone, Safari and the home-screen app keep **separate** data.
-4. In the app, open **Settings** (⚙) and check "Storage on this phone":
+4. In the app, open **Settings** (⚙ top-right) and check "Storage on this phone":
    it should say it's running as an installed app.
-5. **Test a backup once:** add a client, tap **Export backup** → Save to Files.
+5. **Test a backup once:** add a client, tap **Back up now** → Save to Files.
    Then **Import backup…** that same file and confirm the client is still there.
 6. Turn on airplane mode and open the app to confirm it works offline.
 
@@ -98,7 +103,7 @@ Data you enter in the computer preview stays in that browser only.
 | `js/backup.js` | Export, import checks, all-or-nothing restore, undo |
 | `js/units.js` | kg / lb conversion for display, and strict number-box checking |
 | `js/util.js` | Small helpers for dates and safe text |
-| `js/workouts.js` | "Repeat last workout" helpers |
+| `js/workouts.js` | Session and exercise calculations: volume, stats, repeat, Compared to previous, Start this workout |
 | `sw.js` | Service worker: keeps the app working offline |
 | `manifest.webmanifest` | App name, icon and colours for "Add to Home Screen" |
 | `icons/` | App icons (made by `tools/make-icons.mjs`) |

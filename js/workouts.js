@@ -1,4 +1,4 @@
-// workouts.js — workout calculations (kept separate so they can be tested).
+// workouts.js — calculations for sessions, exercises and workout plans (kept separate so they can be tested).
 
 import { convert } from './units.js';
 import { todayStr, parseDate } from './util.js';
@@ -93,4 +93,154 @@ export function weekStrip(workouts, offset = 0, now = new Date()) {
     // A workout dated in the future (possible if a date is typed ahead) is not shown or counted as trained yet.
     return { date, letter: 'MTWTFSS'[i], day: d.getDate(), trained: !future && trained.has(date), today: date === today, future };
   });
+}
+
+// ===================================================================
+// Exercises and saved workout plans
+// (In the app a logged "session" is stored in the workouts store; a saved
+//  "workout" such as Push or Pull is a plan: { name, exercises: [names] }.)
+// ===================================================================
+
+// Exercise names are matched ignoring capital letters and extra spaces: "Bench Press" = "bench press ".
+export const exerciseKey = (name) => String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+// Sessions on or before today (a session dated in the future hasn't happened yet).
+const pastSessions = (sessions, today) => sessions.filter((w) => w.date <= today);
+
+const newestFirst = (a, b) => (a.date === b.date ? (b.createdAt || 0) - (a.createdAt || 0) : (a.date < b.date ? 1 : -1));
+
+// Every exercise this client has logged: [{ key, name, count (sessions), lastDate }], sorted by name.
+// `name` is the spelling used most recently.
+export function loggedExercises(sessions) {
+  const map = new Map();
+  for (const w of [...sessions].sort(newestFirst)) {
+    const inThisSession = new Set(); // count each session once per exercise
+    for (const e of w.exercises) {
+      const key = exerciseKey(e.name);
+      if (!key || inThisSession.has(key)) continue;
+      inThisSession.add(key);
+      const cur = map.get(key);
+      if (!cur) map.set(key, { key, name: e.name.trim(), count: 1, lastDate: w.date });
+      else cur.count += 1;
+    }
+  }
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// The date this exercise was last done (not counting future dates), or null for never.
+export function lastDone(sessions, name, today = todayStr()) {
+  const key = exerciseKey(name);
+  let best = null;
+  for (const w of pastSessions(sessions, today)) {
+    if (w.exercises.some((e) => exerciseKey(e.name) === key) && (!best || w.date > best)) best = w.date;
+  }
+  return best;
+}
+
+// This exercise in every session, newest first: [{ sessionId, date, unit, sets }].
+// If an exercise appears twice in one session, its sets are joined together.
+export function exerciseHistory(sessions, name) {
+  const key = exerciseKey(name);
+  const out = [];
+  for (const w of [...sessions].sort(newestFirst)) {
+    const matches = w.exercises.filter((e) => exerciseKey(e.name) === key);
+    if (matches.length) out.push({ sessionId: w.id, date: w.date, unit: w.unit, sets: matches.flatMap((e) => e.sets) });
+  }
+  return out;
+}
+
+// Numbers for one session of one exercise, in the unit asked for.
+//   sets, reps (all sets), volume (reps × weight), perRep (volume ÷ reps of weighted sets).
+export function exerciseNumbers(entry, unit) {
+  let reps = 0;
+  let weightedReps = 0;
+  let volume = 0;
+  for (const s of entry.sets) {
+    if (s.reps != null) reps += s.reps;
+    if (s.reps != null && s.weight != null) {
+      weightedReps += s.reps;
+      volume += s.reps * convert(s.weight, entry.unit, unit);
+    }
+  }
+  return { sets: entry.sets.length, reps, volume, perRep: weightedReps ? volume / weightedReps : null };
+}
+
+// "Compared to previous": the latest session with sets vs the one before it (future dates ignored).
+// Returns null if there aren't two to compare. For each number:
+//   { now, before, diff, pct (null if before was 0), dir: 'up' | 'down' | 'same' }
+// Higher is better for all four numbers.
+export function compareLatest(history, unit, today = todayStr()) {
+  const done = history.filter((h) => h.date <= today && h.sets.length);
+  if (done.length < 2) return null;
+  const a = exerciseNumbers(done[0], unit);
+  const b = exerciseNumbers(done[1], unit);
+  const one = (now, before, decimals) => {
+    if (now == null || before == null) return { now, before, diff: null, pct: null, dir: 'same' };
+    const f = 10 ** decimals;
+    const diff = Math.round((now - before) * f) / f;
+    return { now, before, diff, pct: before ? Math.round(((now - before) / before) * 100) : null, dir: diff > 0 ? 'up' : diff < 0 ? 'down' : 'same' };
+  };
+  return {
+    latestDate: done[0].date,
+    previousDate: done[1].date,
+    sets: one(a.sets, b.sets, 0),
+    reps: one(a.reps, b.reps, 0),
+    volume: one(a.volume, b.volume, 0),
+    perRep: one(a.perRep, b.perRep, 1),
+  };
+}
+
+const roundTo = (v, decimals) => Math.round(v * 10 ** decimals) / 10 ** decimals;
+
+// A new, unsaved session started from a saved workout plan: its exercises in order,
+// each with the sets from the last time this client did it (or one empty set).
+// Uses the unit of the most recent of those earlier sessions, so copied numbers stay exact
+// (any in the other unit are converted, to 1 decimal place).
+export function startFromPlan(plan, sessions, today, fallbackUnit) {
+  const past = pastSessions(sessions, today).sort(newestFirst);
+  const lastFor = (name) => {
+    const key = exerciseKey(name);
+    for (let i = 0; i < past.length; i++) {
+      const sets = past[i].exercises.filter((e) => exerciseKey(e.name) === key).flatMap((e) => e.sets);
+      if (sets.length) return { unit: past[i].unit, sets, age: i }; // age 0 = the newest session
+    }
+    return null;
+  };
+  const found = plan.exercises.map(lastFor);
+  const newest = found.filter(Boolean).sort((a, b) => a.age - b.age)[0];
+  const unit = newest ? newest.unit : fallbackUnit;
+  return {
+    date: today,
+    unit,
+    note: '',
+    fromPlan: plan.name,
+    exercises: plan.exercises.map((name, i) => ({
+      name,
+      sets: found[i]
+        ? found[i].sets.map((s) => ({
+          reps: s.reps,
+          weight: s.weight == null ? null : (found[i].unit === unit ? s.weight : roundTo(convert(s.weight, found[i].unit, unit), 1)),
+        }))
+        : [{ reps: null, weight: null }],
+    })),
+  };
+}
+
+// Adds one set of an exercise to today's session for this client. Returns the session to save:
+// today's existing session (the most recently created) with the set added, or a new session.
+export function addSetToToday(sessions, { clientId, name, set, unit, today, newId, now }) {
+  const todays = sessions.filter((w) => w.clientId === clientId && w.date === today)
+    .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  if (!todays.length) {
+    return { id: newId(), clientId, date: today, unit, note: '', createdAt: now, updatedAt: now, exercises: [{ name: name.trim(), sets: [{ ...set }] }] };
+  }
+  const w = JSON.parse(JSON.stringify(todays[0]));
+  const weight = set.weight == null || w.unit === unit ? set.weight : roundTo(convert(set.weight, unit, w.unit), 2);
+  const key = exerciseKey(name);
+  let ex = null;
+  for (const e of w.exercises) if (exerciseKey(e.name) === key) ex = e; // the last matching one
+  if (!ex) { ex = { name: name.trim(), sets: [] }; w.exercises.push(ex); }
+  ex.sets.push({ reps: set.reps, weight });
+  w.updatedAt = now;
+  return w;
 }

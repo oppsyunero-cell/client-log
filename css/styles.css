@@ -53,8 +53,19 @@ strong { font-weight: 700; }
 /* ---------- Page ---------- */
 main {
   max-width: 640px; margin: 0 auto;
-  padding: calc(14px + env(safe-area-inset-top)) 16px calc(var(--dock-h) + 28px + env(safe-area-inset-bottom));
+  padding: calc(52px + env(safe-area-inset-top)) 16px calc(var(--dock-h) + 28px + env(safe-area-inset-bottom));
 }
+
+/* Settings gear, top-right corner (scrolls with the page). */
+.gear {
+  position: absolute; z-index: 5;
+  top: calc(8px + env(safe-area-inset-top)); right: max(12px, calc((100vw - 640px) / 2 + 12px));
+  width: 44px; height: 44px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--card); color: var(--muted);
+}
+.gear svg { width: 22px; height: 22px; }
+.gear.active { color: var(--green); background: var(--green-dim); }
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .page-head h1 { margin-bottom: 6px; }
 .page-head .btn { margin-bottom: 8px; }
@@ -305,3 +316,49 @@ input[aria-invalid="true"] { border-color: var(--red); background: var(--red-dim
   opacity: 0; pointer-events: none; transition: opacity 0.2s;
 }
 .toast.show { opacity: 1; }
+
+/* ---------- Workouts (saved plans) ---------- */
+.row-side .date.never { color: var(--card-3); }
+.plan-ex { gap: 6px; min-height: 56px; padding: 6px 6px 6px 12px; }
+.plan-ex .icon-btn[disabled], .row .icon-btn[disabled] { color: var(--card-3); }
+.row .icon-btn { color: var(--green); font-size: 22px; }
+.suggestions { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.suggestions .hint { flex-basis: 100%; margin: 0; }
+.suggest {
+  min-height: 40px; padding: 6px 14px; border: 0; border-radius: 999px;
+  background: var(--card-2); color: var(--text); font: inherit; font-size: 15px; font-weight: 600;
+}
+.suggest.new { background: var(--green-dim); color: var(--green); }
+
+/* ---------- Exercise history ---------- */
+.round-add {
+  flex: none; width: 48px; height: 48px; margin-bottom: 6px; border: 0; border-radius: 50%;
+  background: var(--green); color: #000; font-size: 30px; font-weight: 600; line-height: 1;
+}
+.quick-head, .compare-head { font-weight: 700; font-size: 17px; }
+.quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.quick-grid .field { margin: 10px 0 4px; }
+.quick-set input { background: var(--card-2); }
+.compare-sub { color: var(--muted); font-size: 13px; margin: 2px 0 8px; }
+.compare-row {
+  display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: baseline;
+  padding: 9px 0; border-top: 0.5px solid var(--line);
+}
+.compare-label { color: var(--muted); font-size: 15px; font-weight: 600; }
+.compare-now { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; }
+.chg { min-width: 112px; text-align: right; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.chg.up { color: var(--green); }
+.chg.down { color: var(--red); }
+.chg.same { color: var(--muted); }
+.hday { margin: 18px 0 0; }
+.hday-head { display: flex; justify-content: space-between; align-items: baseline; margin: 0 4px 6px; font-weight: 700; }
+.hday-head .date { color: var(--muted); font-size: 15px; font-weight: 600; }
+.hcard { padding: 6px 16px; margin: 6px 0; }
+.hset { display: grid; grid-template-columns: 28px 1fr 1fr; align-items: baseline; padding: 6px 0; }
+.hset + .hset { border-top: 0.5px solid var(--line); }
+.hset-num { color: var(--muted); font-weight: 700; font-size: 15px; }
+.hset-reps, .hset-weight { font-size: 28px; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.hset-reps { color: var(--green); }
+.hset-weight { color: var(--orange); text-align: right; }
+.hset small { font-size: 14px; font-weight: 700; margin-left: 4px; opacity: 0.8; }
+.plan-ex [data-action="plan-ex-remove"] { color: var(--muted); }

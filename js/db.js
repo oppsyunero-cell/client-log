@@ -1,13 +1,19 @@
 // db.js — everything that reads or writes the phone's database (IndexedDB).
 //
-// The database has five "stores" (think: tables):
+// The database has six "stores" (think: tables):
 //   clients      one record per client
-//   workouts     one record per workout, tagged with clientId
+//   workouts     one record per logged SESSION (shown as "Session" in the app; the store
+//                keeps its old name so existing data needs no conversion), tagged with clientId
+//   plans        one record per saved WORKOUT plan (shown as "Workout": Push, Pull, Legs...),
+//                tagged with clientId: { id, clientId, name, exercises: [names], order }
 //   bodyweights  one record per weigh-in, tagged with clientId
 //   meta         small settings: preferred unit, last backup date, drafts...
 //   snapshots    automatic copies: the last 10 changes, plus the one saved before a restore
 
-const DB_VERSION = 1;
+// Version history:
+//   1  clients, workouts, bodyweights, meta, snapshots
+//   2  adds "plans". Upgrading only ADDS the new store; existing stores and records are untouched.
+const DB_VERSION = 2;
 let dbName = 'client-log';
 let dbPromise = null;
 
@@ -26,15 +32,25 @@ export function openDB() {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
       const req = indexedDB.open(dbName, DB_VERSION);
-      req.onupgradeneeded = () => {
+      req.onupgradeneeded = (e) => {
         const d = req.result;
-        d.createObjectStore('clients', { keyPath: 'id' });
-        d.createObjectStore('workouts', { keyPath: 'id' }).createIndex('clientId', 'clientId');
-        d.createObjectStore('bodyweights', { keyPath: 'id' }).createIndex('clientId', 'clientId');
-        d.createObjectStore('meta', { keyPath: 'key' });
-        d.createObjectStore('snapshots', { keyPath: 'id' });
+        if (e.oldVersion < 1) {
+          d.createObjectStore('clients', { keyPath: 'id' });
+          d.createObjectStore('workouts', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+          d.createObjectStore('bodyweights', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+          d.createObjectStore('meta', { keyPath: 'key' });
+          d.createObjectStore('snapshots', { keyPath: 'id' });
+        }
+        if (e.oldVersion < 2) {
+          d.createObjectStore('plans', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+        }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const d = req.result;
+        // If a newer version of the app opens in another tab, let it upgrade.
+        d.onversionchange = () => { d.close(); dbPromise = null; };
+        resolve(d);
+      };
       req.onerror = () => reject(req.error);
       req.onblocked = () => reject(new Error('The database is busy. Close other tabs of this app and try again.'));
     });
@@ -89,6 +105,16 @@ export async function put(store, value) {
   return value;
 }
 
+// Saves several records in one transaction (all or nothing), e.g. when reordering.
+export async function putMany(store, values) {
+  const d = await openDB();
+  const tx = d.transaction(store, 'readwrite');
+  const done = finished(tx);
+  const s = tx.objectStore(store);
+  for (const v of values) s.put(v);
+  await done;
+}
+
 export async function del(store, id) {
   const d = await openDB();
   const tx = d.transaction(store, 'readwrite');
@@ -110,20 +136,20 @@ export function delMeta(key) {
   return del('meta', key);
 }
 
-// Deletes a client and every workout, weigh-in and draft that belongs to them,
+// Deletes a client and every session, weigh-in, workout plan and draft that belongs to them,
 // in one transaction: either all of it is deleted or none of it is.
 // Also removes the client (records and name) from every snapshot, so "delete permanently"
 // really is permanent.
 export async function deleteClientCascade(clientId) {
   const d = await openDB();
-  const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'meta', 'snapshots'], 'readwrite');
+  const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'plans', 'meta', 'snapshots'], 'readwrite');
   const done = finished(tx);
   const clientsStore = tx.objectStore('clients');
   const nameReq = clientsStore.get(clientId);
   let deletedName = null;
   nameReq.onsuccess = () => { deletedName = nameReq.result?.name || null; };
   clientsStore.delete(clientId);
-  for (const s of ['workouts', 'bodyweights']) {
+  for (const s of ['workouts', 'bodyweights', 'plans']) {
     const store = tx.objectStore(s);
     const req = store.index('clientId').openKeyCursor(IDBKeyRange.only(clientId));
     req.onsuccess = () => {
@@ -151,6 +177,7 @@ export async function deleteClientCascade(clientId) {
     data.clients = data.clients.filter((c) => c.id !== clientId);
     data.workouts = data.workouts.filter((w) => w.clientId !== clientId);
     data.bodyweights = data.bodyweights.filter((b) => b.clientId !== clientId);
+    if (Array.isArray(data.plans)) data.plans = data.plans.filter((p) => p.clientId !== clientId);
     cursor.update(snap);
     cursor.continue();
   };
@@ -199,7 +226,7 @@ function putSnapshotKeeping(snap, keepOld) {
 // a restore leaves everything exactly as it was. Never switched on in the app.
 export const testHooks = { failNextReplace: false, quotaFullOnce: false };
 
-// Replaces ALL clients, workouts and body weights in a single transaction.
+// Replaces ALL clients, sessions, body weights and workout plans in a single transaction.
 // If anything goes wrong part-way, the database rolls back and keeps the old data.
 // Everything that belongs to the same restore is done in this one transaction too:
 //   unit            the kg/lb setting from the backup (if any)
@@ -208,13 +235,13 @@ export const testHooks = { failNextReplace: false, quotaFullOnce: false };
 // Unsaved workout drafts are cleared too, since they may not match the new data.
 export async function replaceAll(data, { unit = null, snapshot = null, deleteSnapshot = null } = {}) {
   const d = await openDB();
-  const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'meta', 'snapshots'], 'readwrite');
+  const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'plans', 'meta', 'snapshots'], 'readwrite');
   const done = finished(tx);
   try {
-    for (const s of ['clients', 'workouts', 'bodyweights']) {
+    for (const s of ['clients', 'workouts', 'bodyweights', 'plans']) {
       const store = tx.objectStore(s);
       store.clear();
-      for (const rec of data[s]) store.put(rec);
+      for (const rec of data[s] || []) store.put(rec); // older backups have no "plans": none restored
     }
     const meta = tx.objectStore('meta');
     meta.delete(IDBKeyRange.bound('draft:', 'draft:￿'));

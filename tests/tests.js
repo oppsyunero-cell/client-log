@@ -11,6 +11,7 @@ import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
 import { isDateStr, relativeDate } from '../js/util.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
+  exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
 } from '../js/workouts.js';
 
 const TEST_DB = 'client-log-test';
@@ -74,6 +75,10 @@ function sampleData(p) {
       { id: `${p}-b1`, clientId: a.id, date: '2026-12-01', weight: 70.2, unit: 'kg', note: 'Morning', createdAt: 5 },
       { id: `${p}-b2`, clientId: b.id, date: '2026-12-03', weight: 180, unit: 'lb', note: '', createdAt: 6 },
     ],
+    plans: [
+      { id: `${p}-p1`, clientId: a.id, name: 'Legs', exercises: ['Squat', 'Lunge'], order: 0, createdAt: 7, updatedAt: 7 },
+      { id: `${p}-p2`, clientId: b.id, name: 'Push', exercises: ['Push-up', 'Bench press'], order: 0, createdAt: 8, updatedAt: 8 },
+    ],
   };
 }
 
@@ -82,11 +87,11 @@ function wrap(data, unit = 'kg') {
 }
 
 async function seed(data) {
-  for (const s of ['clients', 'workouts', 'bodyweights']) for (const r of data[s]) await db.put(s, r);
+  for (const s of ['clients', 'workouts', 'bodyweights', 'plans']) for (const r of data[s] || []) await db.put(s, r);
 }
 
 async function readAll() {
-  return { clients: await db.getAll('clients'), workouts: await db.getAll('workouts'), bodyweights: await db.getAll('bodyweights') };
+  return { clients: await db.getAll('clients'), workouts: await db.getAll('workouts'), bodyweights: await db.getAll('bodyweights'), plans: await db.getAll('plans') };
 }
 
 // Backup file -> text -> back, exactly like saving and re-opening a real file.
@@ -114,7 +119,7 @@ await test('Backup file name matches the .gitignore pattern', () => {
 await test('Validation accepts a correct backup', () => {
   const v = validateBackup(throughFile(wrap(sampleData('x'))));
   assert(v.ok, (v.errors || []).join('; '));
-  assertEqual(v.counts, { clients: 2, workouts: 2, bodyweights: 2 });
+  assertEqual(v.counts, { clients: 2, workouts: 2, bodyweights: 2, plans: 2 });
 });
 
 await test('Validation rejects wrong or damaged files', () => {
@@ -474,7 +479,7 @@ await test('Snapshots are never included in backup files', async () => {
   await seed(sampleData('x'));
   await takeAutoSnapshot('One');
   const file = await buildBackup();
-  assertEqual(Object.keys(file.data).sort(), ['bodyweights', 'clients', 'workouts']);
+  assertEqual(Object.keys(file.data).sort(), ['bodyweights', 'clients', 'plans', 'workouts']);
 });
 
 await test('Backup reminder: after 10 changes or 7 days, whichever comes first', () => {
@@ -495,6 +500,233 @@ await test('Recording a backup resets the change count', async () => {
   await markBackedUp();
   assert((await db.getMeta('changesSinceBackup')) === 0, 'count reset');
   assert(Date.now() - (await db.getMeta('lastBackupAt')) < 5000, 'time recorded');
+});
+
+// ---------- Workouts (saved plans), sessions and the version-2 database ----------
+
+// Builds a database exactly as the previous version of the app (version 1) made it,
+// filled with realistic data, without using db.js.
+function openRaw(version, upgrade) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(TEST_DB, version);
+    if (upgrade) req.onupgradeneeded = () => upgrade(req.result);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+function rawPutAll(d, records) {
+  return new Promise((resolve, reject) => {
+    const tx = d.transaction(Object.keys(records), 'readwrite');
+    for (const [store, list] of Object.entries(records)) for (const r of list) tx.objectStore(store).put(r);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function realisticV1Data() {
+  const clients = [
+    { id: 'm1abc-xyz1', name: 'Sarah Mitchell', goal: 'First pull-up', phone: '07700 900123', email: 'sarah@example.com', notes: 'Old shoulder injury (left).\nPrefers mornings.', archived: false, createdAt: 1764000000000, updatedAt: 1764900000000 },
+    { id: 'm1abd-xyz2', name: 'Tom O’Brien', goal: '', phone: '', email: '', notes: '', archived: false, createdAt: 1764000100000, updatedAt: 1764000100000 },
+    { id: 'm1abe-xyz3', name: 'Priya <Patel>', goal: 'Lose 5 kg', phone: '', email: '', notes: '', archived: true, createdAt: 1764000200000, updatedAt: 1764500000000 },
+  ];
+  const workouts = [
+    { id: 'w-1', clientId: 'm1abc-xyz1', date: '2026-11-28', unit: 'kg', note: 'Felt strong', createdAt: 1764300000000, updatedAt: 1764300000000,
+      exercises: [{ name: 'Bench Press', sets: [{ reps: 8, weight: 40 }, { reps: 8, weight: 42.5 }, { reps: 6, weight: 42.5 }] },
+                  { name: 'Assisted pull-up', sets: [{ reps: 5, weight: null }, { reps: null, weight: 20 }] }] },
+    { id: 'w-2', clientId: 'm1abc-xyz1', date: '2026-12-02', unit: 'kg', note: '', createdAt: 1764650000000, updatedAt: 1764660000000,
+      exercises: [{ name: 'bench press', sets: [{ reps: 8, weight: 45 }] }, { name: 'Plank', sets: [] }] },
+    { id: 'w-3', clientId: 'm1abd-xyz2', date: '2026-12-01', unit: 'lb', note: 'Knee ok', createdAt: 1764560000000, updatedAt: 1764560000000,
+      exercises: [{ name: 'Squat', sets: [{ reps: 5, weight: 135 }, { reps: 5, weight: 155.5 }] }] },
+  ];
+  const bodyweights = [
+    { id: 'b-1', clientId: 'm1abc-xyz1', date: '2026-11-28', weight: 64.3, unit: 'kg', note: 'Morning', createdAt: 1764300000001, updatedAt: 1764300000001 },
+    { id: 'b-2', clientId: 'm1abd-xyz2', date: '2026-12-01', weight: 201.4, unit: 'lb', note: '', createdAt: 1764560000001, updatedAt: 1764560000001 },
+  ];
+  const meta = [
+    { key: 'unit', value: 'kg' }, { key: 'selectedClientId', value: 'm1abc-xyz1' },
+    { key: 'lastBackupAt', value: 1764800000000 }, { key: 'changesSinceBackup', value: 3 },
+    { key: 'draft:m1abd-xyz2:new', value: { date: '2026-12-06', unit: 'lb', note: '', exercises: [{ name: 'Deadlift', sets: [{ reps: 3, weight: 225 }] }] } },
+  ];
+  const old = { app: 'client-log', formatVersion: 1, exportedAt: '2026-12-01T10:00:00.000Z', settings: { unit: 'kg' },
+    data: { clients: clients.slice(0, 1), workouts: workouts.slice(0, 1), bodyweights: [] } };
+  const snapshots = [
+    { id: 'before-import', createdAt: 1764600000000, backup: old },
+    { id: 'auto-1764900000000', kind: 'auto', createdAt: 1764900000000, reason: 'Session logged: Sarah Mitchell', clientId: 'm1abc-xyz1', backup: old },
+  ];
+  return { clients, workouts, bodyweights, meta, snapshots };
+}
+
+await test('Update: a version-1 database keeps every record unchanged and gains workouts', async () => {
+  await freshDb();
+  const v1 = realisticV1Data();
+  const raw = await openRaw(1, (d) => {
+    d.createObjectStore('clients', { keyPath: 'id' });
+    d.createObjectStore('workouts', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+    d.createObjectStore('bodyweights', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+    d.createObjectStore('meta', { keyPath: 'key' });
+    d.createObjectStore('snapshots', { keyPath: 'id' });
+  });
+  await rawPutAll(raw, v1);
+  raw.close();
+
+  // Now open it with the new app code (version 2).
+  db.useDatabase(TEST_DB);
+  for (const s of ['clients', 'workouts', 'bodyweights', 'snapshots']) {
+    assertEqual(await db.getAll(s), v1[s], `${s} unchanged after the update`);
+  }
+  const byKey = (list) => [...list].sort((x, y) => (x.key < y.key ? -1 : 1));
+  assertEqual(byKey(await db.getAll('meta')), byKey(v1.meta), 'settings, backup date and unsaved draft unchanged');
+  assertEqual(await db.getAll('plans'), [], 'new workouts store exists and is empty');
+  assertEqual((await db.getByClient('workouts', 'm1abc-xyz1')).map((w) => w.id).sort(), ['w-1', 'w-2'], 'sessions still found by client');
+  const d = await db.openDB();
+  assert(d.version === 2, `database is now version 2 (got ${d.version})`);
+
+  // The update must not break backups or the old snapshots.
+  const file = throughFile(await buildBackup());
+  assert(file.formatVersion === FORMAT_VERSION && Array.isArray(file.data.plans), 'new backups include workouts');
+  assertEqual(file.data.workouts, v1.workouts, 'sessions in the backup unchanged');
+  const snaps = await listAutoSnapshots();
+  assert(snaps.length === 1 && snaps[0].counts.plans === 0, 'old snapshot listed (no workouts in it)');
+  await restoreAutoSnapshot(snaps[0].id);
+  assertEqual(await db.getAll('clients'), v1.clients.slice(0, 1), 'old snapshot restores');
+  await undoLastImport();
+  assertEqual(await db.getAll('workouts'), v1.workouts, 'undo brings the updated data back');
+});
+
+await test('Import: an old backup file (format 1, no workouts) still imports', async () => {
+  await freshDb();
+  await seed(sampleData('n'));
+  const old = sampleData('o');
+  delete old.plans;
+  const file = throughFile({ app: APP_ID, formatVersion: 1, exportedAt: '2026-11-01T09:00:00.000Z', settings: { unit: 'lb' }, data: old });
+  const v = validateBackup(file);
+  assert(v.ok, (v.errors || []).join('; '));
+  assert(v.counts.plans === 0, 'no workouts counted');
+  await restoreBackup(file);
+  const now = await readAll();
+  assertEqual({ clients: now.clients, workouts: now.workouts, bodyweights: now.bodyweights }, old, 'records restored exactly');
+  assertEqual(now.plans, [], 'old file has no workouts, so none after the restore (undo is available)');
+  await undoLastImport();
+  assertEqual(await readAll(), sampleData('n'), 'undo puts the workouts back');
+});
+
+await test('Export → import keeps workouts exactly, including their order', async () => {
+  await freshDb();
+  const data = sampleData('r');
+  data.plans.push({ id: 'r-p3', clientId: 'r-c1', name: 'Upper', exercises: ['Bench press', 'Row', 'Curl'], order: 1, createdAt: 9, updatedAt: 9 });
+  await seed(data);
+  const file = throughFile(await buildBackup());
+  await freshDb();
+  await restoreBackup(file);
+  assertEqual(await readAll(), data, 'everything identical after export and import');
+});
+
+await test('Validation rejects damaged workouts', () => {
+  const cases = {
+    'not a list': (d) => { d.plans = 'Push'; },
+    'unknown client': (d) => { d.plans[0].clientId = 'nobody'; },
+    'no name': (d) => { d.plans[0].name = '  '; },
+    'bad exercise': (d) => { d.plans[0].exercises = ['Squat', 5]; },
+    'duplicate id': (d) => { d.plans[1].id = d.plans[0].id; },
+    'bad position': (d) => { d.plans[0].order = 'first'; },
+  };
+  for (const [label, damage] of Object.entries(cases)) {
+    const data = sampleData('v');
+    damage(data);
+    assert(!validateBackup(throughFile(wrap(data))).ok, `should reject: ${label}`);
+  }
+});
+
+await test('Deleting a client deletes their workouts (and from snapshots)', async () => {
+  await freshDb();
+  await seed(sampleData('d'));
+  await takeAutoSnapshot('Before', 'd-c1');
+  await db.deleteClientCascade('d-c1');
+  assertEqual((await db.getAll('plans')).map((p) => p.id), ['d-p2'], 'only the other client\'s workout is left');
+  for (const s of await db.getAll('snapshots')) {
+    assert(!s.backup.data.plans.some((p) => p.clientId === 'd-c1'), 'removed from snapshot');
+  }
+});
+
+const S = (id, date, unit, exercises, createdAt = 1) => ({ id, clientId: 'c', date, unit, note: '', createdAt, exercises });
+
+await test('Last done: Today / 2w ago / Never, ignoring capitals and future dates', () => {
+  const sessions = [
+    S('a', '2026-11-20', 'kg', [{ name: 'Squat', sets: [{ reps: 5, weight: 100 }] }]),
+    S('b', '2026-12-06', 'kg', [{ name: 'bench press ', sets: [] }]),
+    S('c', '2026-12-20', 'kg', [{ name: 'Squat', sets: [] }]), // in the future
+  ];
+  const now = new Date(2026, 11, 6, 12);
+  assert(lastDone(sessions, 'Bench  Press', '2026-12-06') === '2026-12-06', 'matched despite capitals and spaces');
+  assert(relativeDate(lastDone(sessions, 'Bench Press', '2026-12-06'), now) === 'Today');
+  assert(relativeDate(lastDone(sessions, 'squat', '2026-12-06'), now) === '2w ago', 'future session ignored');
+  assert(lastDone(sessions, 'Deadlift', '2026-12-06') === null, 'never done');
+});
+
+await test('All exercises and exercise history: newest first, grouped by name', () => {
+  const sessions = [
+    S('a', '2026-11-20', 'kg', [{ name: 'squat', sets: [{ reps: 5, weight: 100 }] }]),
+    S('b', '2026-12-01', 'kg', [{ name: 'Squat', sets: [{ reps: 5, weight: 105 }] }, { name: 'Row', sets: [] }, { name: 'Squat', sets: [{ reps: 3, weight: 110 }] }]),
+  ];
+  const list = loggedExercises(sessions);
+  assertEqual(list.map((x) => [x.name, x.count, x.lastDate]), [['Row', 1, '2026-12-01'], ['Squat', 2, '2026-12-01']], 'latest spelling, counts');
+  const h = exerciseHistory(sessions, 'SQUAT');
+  assertEqual(h.map((x) => [x.sessionId, x.sets.length]), [['b', 2], ['a', 1]], 'newest first, both entries in one session joined');
+});
+
+await test('Compared to previous: sets, reps, volume, weight per rep with change and %', () => {
+  const history = [
+    { sessionId: 'n', date: '2026-12-05', unit: 'kg', sets: [{ reps: 10, weight: 50 }, { reps: 10, weight: 50 }, { reps: 8, weight: null }] },
+    { sessionId: 'p', date: '2026-12-01', unit: 'lb', sets: [{ reps: 10, weight: 100 }, { reps: 10, weight: 100 }] },
+  ];
+  const c = compareLatest(history, 'kg', '2026-12-06');
+  assert(c.sets.now === 3 && c.sets.before === 2 && c.sets.diff === 1 && c.sets.pct === 50 && c.sets.dir === 'up', 'sets');
+  assert(c.reps.now === 28 && c.reps.before === 20 && c.reps.pct === 40, 'reps include sets without weight');
+  assert(c.volume.now === 1000 && Math.abs(c.volume.before - 907.18) < 0.01 && c.volume.dir === 'up' && c.volume.pct === 10, 'volume converted from lb');
+  assert(c.perRep.now === 50 && c.perRep.diff === 4.6 && c.perRep.dir === 'up', 'per rep uses weighted sets only');
+  const same = compareLatest([history[0], { ...history[0], sessionId: 'x', date: '2026-12-02' }], 'kg', '2026-12-06');
+  assert(same.volume.dir === 'same' && same.volume.pct === 0, 'no change is grey');
+  const worse = compareLatest([history[1], { ...history[0], date: '2026-11-01' }], 'kg', '2026-12-06');
+  assert(worse.reps.dir === 'down' && worse.reps.pct === -29, 'worse is down');
+  assert(compareLatest(history.slice(0, 1), 'kg', '2026-12-06') === null, 'needs two sessions');
+  assert(compareLatest([{ ...history[0], date: '2026-12-25' }, history[1]], 'kg', '2026-12-06') === null, 'future session not compared');
+  const zero = compareLatest([history[0], { sessionId: 'z', date: '2026-11-01', unit: 'kg', sets: [{ reps: 5, weight: null }] }], 'kg', '2026-12-06');
+  assert(zero.volume.pct === null && zero.volume.dir === 'up' && zero.perRep.diff === null, 'no % from zero; no per-rep without weights');
+});
+
+await test('Start this workout: exercises in order, sets from last time, today\'s date', () => {
+  const plan = { id: 'p', clientId: 'c', name: 'Push', exercises: ['Bench press', 'Dips', 'Overhead press'] };
+  const sessions = [
+    S('a', '2026-11-20', 'lb', [{ name: 'Overhead Press', sets: [{ reps: 8, weight: 50 }] }], 1),
+    S('b', '2026-12-01', 'kg', [{ name: 'bench press', sets: [{ reps: 8, weight: 60 }, { reps: 6, weight: 62.5 }] }], 2),
+    S('c', '2026-12-30', 'kg', [{ name: 'Dips', sets: [{ reps: 99, weight: 99 }] }], 3), // future: ignored
+  ];
+  const d = startFromPlan(plan, sessions, '2026-12-06', 'lb');
+  assert(d.date === '2026-12-06' && d.fromPlan === 'Push' && d.note === '', 'dated today');
+  assert(d.unit === 'kg', 'unit of the most recent earlier session');
+  assertEqual(d.exercises.map((e) => e.name), plan.exercises, 'same order');
+  assertEqual(d.exercises[0].sets, [{ reps: 8, weight: 60 }, { reps: 6, weight: 62.5 }], 'sets copied exactly');
+  assertEqual(d.exercises[1].sets, [{ reps: null, weight: null }], 'never done: one empty set');
+  assertEqual(d.exercises[2].sets, [{ reps: 8, weight: 22.7 }], 'other unit converted (50 lb = 22.7 kg)');
+  d.exercises[0].sets[0].reps = 1;
+  assert(sessions[1].exercises[0].sets[0].reps === 8, 'a copy: the old session is unchanged');
+});
+
+await test('Quick "+" set: added to today\'s session, or a new session is started', () => {
+  let n = 0;
+  const opts = { clientId: 'c', name: 'Squat', set: { reps: 5, weight: 100 }, unit: 'kg', today: '2026-12-06', newId: () => `new-${++n}`, now: 50 };
+  const fresh = addSetToToday([S('old', '2026-12-01', 'kg', [])], opts);
+  assert(fresh.id === 'new-1' && fresh.date === '2026-12-06' && fresh.clientId === 'c', 'new session today');
+  assertEqual(fresh.exercises, [{ name: 'Squat', sets: [{ reps: 5, weight: 100 }] }]);
+  const today = S('t', '2026-12-06', 'lb', [{ name: 'squat', sets: [{ reps: 5, weight: 200 }] }, { name: 'Row', sets: [] }]);
+  const added = addSetToToday([today], opts);
+  assert(added.id === 't', 'same session');
+  assertEqual(added.exercises[0].sets, [{ reps: 5, weight: 200 }, { reps: 5, weight: 220.46 }], 'appended, converted to the session\'s unit');
+  assert(today.exercises[0].sets.length === 1, 'original not changed until saved');
+  const other = addSetToToday([today], { ...opts, name: 'Deadlift' });
+  assertEqual(other.exercises.map((e) => e.name), ['squat', 'Row', 'Deadlift'], 'new exercise added at the end');
+  const bw = addSetToToday([today], { ...opts, set: { reps: 12, weight: null } });
+  assertEqual(bw.exercises[0].sets[1], { reps: 12, weight: null }, 'set without weight');
 });
 
 // ---------------------------------------------------------------------------
