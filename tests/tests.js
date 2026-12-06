@@ -5,6 +5,7 @@ import * as db from '../js/db.js';
 import {
   APP_ID, FORMAT_VERSION, buildBackup, validateBackup, restoreBackup,
   undoLastImport, getImportSnapshotInfo, backupFileName, ValidationError,
+  takeAutoSnapshot, listAutoSnapshots, restoreAutoSnapshot, backupStatus, markBackedUp,
 } from '../js/backup.js';
 import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
 import { isDateStr, relativeDate } from '../js/util.js';
@@ -364,6 +365,97 @@ await test('Week strip: Monday to Sunday, marks trained days, steps back by week
   const ahead = weekStrip([{ date: '2026-12-09' }], 0, new Date(2026, 11, 7));
   assert(ahead[2].future && !ahead[2].trained, 'a future-dated workout is not marked or counted as trained');
   assert(ahead.filter((d) => d.trained).length === 0, 'session-day count excludes future dates');
+});
+
+// --- Automatic snapshots and backup reminders ---
+
+await test('Snapshots: one per change, newest first, only the last 10 kept', async () => {
+  await freshDb();
+  await seed(sampleData('s'));
+  for (let i = 1; i <= 12; i++) {
+    await db.put('clients', { id: `extra-${i}`, name: `Extra ${i}`, createdAt: i });
+    await takeAutoSnapshot(`Client added: Extra ${i}`);
+  }
+  const list = await listAutoSnapshots();
+  assert(list.length === 10, `should keep 10, kept ${list.length}`);
+  assert(list[0].reason === 'Client added: Extra 12' && list[9].reason === 'Client added: Extra 3', 'newest first, oldest two dropped');
+  assert(list[0].counts.clients === 14 && list[9].counts.clients === 5, 'each snapshot holds the data at that moment');
+  for (let i = 1; i < list.length; i++) assert(list[i - 1].createdAt > list[i].createdAt, 'strictly newest first');
+});
+
+await test('Snapshots: restore brings back exactly that moment, and can be undone', async () => {
+  await freshDb();
+  const early = sampleData('s');
+  await seed(early);
+  await takeAutoSnapshot('Before changes');
+  await db.put('clients', { id: 'later', name: 'Later client', createdAt: 9 });
+  await db.del('workouts', 's-w1');
+  const changed = await readAll();
+  await takeAutoSnapshot('After changes');
+  const target = (await listAutoSnapshots()).find((x) => x.reason === 'Before changes');
+  await restoreAutoSnapshot(target.id);
+  assertEqual(await readAll(), early, 'data should match the snapshot');
+  assert((await listAutoSnapshots()).length === 2, 'restoring keeps the snapshot list');
+  await undoLastImport();
+  assertEqual(await readAll(), changed, 'undo brings back the data from before the restore');
+});
+
+await test('Snapshots: a failed restore changes nothing (all-or-nothing)', async () => {
+  await freshDb();
+  await seed(sampleData('s'));
+  await takeAutoSnapshot('Old');
+  await db.put('clients', { id: 'now', name: 'Now', createdAt: 9 });
+  const before = await readAll();
+  const listBefore = await listAutoSnapshots();
+  db.testHooks.failNextReplace = true;
+  let threw = false;
+  try { await restoreAutoSnapshot(listBefore[0].id); } catch { threw = true; }
+  assert(threw, 'failure should be reported');
+  assertEqual(await readAll(), before, 'data unchanged');
+  assertEqual(await listAutoSnapshots(), listBefore, 'snapshots unchanged');
+  assert((await getImportSnapshotInfo()) === null, 'no undo copy left behind');
+});
+
+await test('Snapshots: deleting a client also removes them from every snapshot', async () => {
+  await freshDb();
+  await seed(sampleData('p'));
+  await takeAutoSnapshot('One');
+  await takeAutoSnapshot('Two');
+  await db.deleteClientCascade('p-c1');
+  for (const s of await db.getAll('snapshots')) {
+    const d = s.backup.data;
+    assert(!d.clients.some((c) => c.id === 'p-c1'), `client gone from ${s.id}`);
+    assert(!d.workouts.some((w) => w.clientId === 'p-c1') && !d.bodyweights.some((b) => b.clientId === 'p-c1'), `records gone from ${s.id}`);
+    assert(d.clients.some((c) => c.id === 'p-c2'), `other client kept in ${s.id}`);
+  }
+});
+
+await test('Snapshots are never included in backup files', async () => {
+  await freshDb();
+  await seed(sampleData('x'));
+  await takeAutoSnapshot('One');
+  const file = await buildBackup();
+  assertEqual(Object.keys(file.data).sort(), ['bodyweights', 'clients', 'workouts']);
+});
+
+await test('Backup reminder: after 10 changes or 7 days, whichever comes first', () => {
+  const now = new Date(2026, 11, 6, 12);
+  const at = (daysAgo) => new Date(2026, 11, 6 - daysAgo, 9).getTime();
+  const st = (lastBackupAt, changes, hasData = true) => backupStatus({ lastBackupAt, changes, hasData, now });
+  assert(!st(null, 0, false).due, 'nothing to back up yet');
+  assert(st(null, 0).reason === 'never', 'never backed up');
+  assert(!st(at(6), 9).due, '6 days and 9 changes: not yet');
+  assert(st(at(6), 10).reason === 'changes', '10 changes: due');
+  assert(st(at(7), 0).reason === 'days', '7 days: due');
+  assert(st(at(0), 0).days === 0 && !st(at(0), 0).due, 'just backed up');
+});
+
+await test('Recording a backup resets the change count', async () => {
+  await freshDb();
+  await db.setMeta('changesSinceBackup', 12);
+  await markBackedUp();
+  assert((await db.getMeta('changesSinceBackup')) === 0, 'count reset');
+  assert(Date.now() - (await db.getMeta('lastBackupAt')) < 5000, 'time recorded');
 });
 
 // ---------------------------------------------------------------------------

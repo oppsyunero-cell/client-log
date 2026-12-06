@@ -17,11 +17,14 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 
 ## Backups
 
-- **Export:** Settings → **Export backup** → in the share sheet choose **Save to Files** → pick a private folder (e.g. iCloud Drive → "Client Log Backups").
+- **Back up now** (main screen or Settings) → in the share sheet choose **Save to Files** → pick a private folder (e.g. iCloud Drive → "Client Log Backups") → Save.
+  If iPhone says it was cancelled, the app asks "Did you save the file?". Answer honestly: Last backup only updates on Yes.
+  If the share sheet doesn't work, use **Download backup file** in Settings.
+- **Automatic snapshots:** the app also saves a snapshot inside itself after every change and keeps the last 10 (Settings → **Restore a snapshot**). They protect against mistakes, not against losing the phone, so keep making backup files.
 - The file is named `client-log-backup-YYYY-MM-DD.json`. It contains client names, contact details, notes, workouts and body weight. **It is not encrypted.** Don't email it or send it in chat apps.
-- The main screen always shows **"Last backup: X days ago"**. It turns amber after 7 days, and the app asks you to back up after every 5 logged workouts.
+- The main screen always shows **"Last backup: X days ago"**. It turns orange after 10 changes or 7 days, whichever comes first, and the app reminds you.
 - **Import:** Settings → **Import backup…** → choose the file. The app checks the whole file first, saves your current data, then replaces everything in one go. If anything is wrong, nothing changes.
-- **Undo last import** (in Settings) puts back what was on the phone before the import.
+- **Undo last restore** (in Settings) puts back what was in the app before the last import or snapshot restore.
 - Backup files are listed in `.gitignore`, so even if one ends up in this folder, git will never upload it.
 
 ---

@@ -9,12 +9,13 @@
 
 import * as db from './db.js';
 import {
-  buildBackup, backupToFile, saveFile, markBackedUp, validateBackup,
-  restoreBackup, undoLastImport, getImportSnapshotInfo,
+  buildBackup, backupToFile, shareableFile, shareFile, downloadFile, markBackedUp, validateBackup,
+  restoreBackup, undoLastImport, getImportSnapshotInfo, backupStatus, takeAutoSnapshot,
+  listAutoSnapshots, restoreAutoSnapshot, REMIND_AFTER_CHANGES, AUTO_SNAPSHOT_LIMIT,
 } from './backup.js';
 import {
   esc, newId, todayStr, isDateStr, formatDate, formatDateShort, formatDateTime,
-  daysSinceTimestamp, relativeDate,
+  relativeDate,
 } from './util.js';
 import { UNITS, convert, fmtNum, fmtWeight, weightStep, parseNumberInput } from './units.js';
 import {
@@ -22,8 +23,6 @@ import {
 } from './workouts.js';
 
 const APP_VERSION = '1.0.0';
-const BACKUP_PROMPT_EVERY = 5; // workouts
-const BACKUP_STALE_DAYS = 7;
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -36,7 +35,7 @@ const state = {
   selectedId: null,
   unit: 'kg',
   lastBackupAt: null,
-  workoutsSinceBackup: 0,
+  changesSinceBackup: 0, // client / workout / body-weight changes since the last external backup
   installed: false,
   persist: 'unknown', // true | false | 'unsupported'
   search: '',
@@ -79,6 +78,7 @@ async function start() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('Offline mode unavailable:', err));
   }
+  remindIfBackupDue().catch((err) => console.error(err));
 }
 
 async function loadState() {
@@ -87,7 +87,26 @@ async function loadState() {
   const sel = await db.getMeta('selectedClientId', null);
   state.selectedId = state.clients.some((c) => c.id === sel) ? sel : null;
   state.lastBackupAt = await db.getMeta('lastBackupAt', null);
-  state.workoutsSinceBackup = await db.getMeta('workoutsSinceBackup', 0);
+  state.changesSinceBackup = await db.getMeta('changesSinceBackup', await db.getMeta('workoutsSinceBackup', 0));
+}
+
+// When the app opens: if a backup is due (10 changes or 7 days, whichever first),
+// ask once per day. The orange banner stays until a backup is made.
+async function remindIfBackupDue() {
+  const { due, days } = currentBackupStatus();
+  if (!due) return;
+  const today = todayStr();
+  if ((await db.getMeta('lastBackupReminder', null)) === today) return;
+  await db.setMeta('lastBackupReminder', today);
+  const why = days == null
+    ? 'You haven’t made a backup file yet.'
+    : state.changesSinceBackup >= REMIND_AFTER_CHANGES
+      ? `You’ve made <strong>${state.changesSinceBackup} changes</strong> since your last backup.`
+      : `Your last backup was <strong>${days} days ago</strong>.`;
+  const ok = await confirmDialog('Time to back up',
+    `<p>${why}</p><p>A backup file protects your clients’ records if this phone is lost or its storage is cleared.</p>`,
+    'Back up now');
+  if (ok) await exportBackup();
 }
 
 // Is the app installed on the home screen, and has the phone agreed to keep its data?
@@ -268,17 +287,23 @@ function bodyWeightList(entries) {
   return `<div class="list">${entries.map((b, i) => bodyWeightRow(b, entries[i + 1])).join('')}</div>`;
 }
 
+function currentBackupStatus() {
+  return backupStatus({ lastBackupAt: state.lastBackupAt, changes: state.changesSinceBackup, hasData: state.clients.length > 0 });
+}
+
+// "Last backup: X days ago" + Back up now. Turns orange after 10 changes or 7 days.
 function backupLine() {
-  const never = !state.lastBackupAt;
-  const days = never ? null : daysSinceTimestamp(state.lastBackupAt);
-  const hasData = state.clients.length > 0;
-  const stale = hasData && (never || days >= BACKUP_STALE_DAYS);
+  const { days, due, reason } = currentBackupStatus();
   let text = 'Last backup: never';
-  if (!never) text = `Last backup: ${days === 0 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`}`;
-  const extra = stale ? `<div class="small">${never ? 'Back up so your records are safe.' : 'It’s been over a week. Back up now.'}</div>` : '';
-  return `<div class="backup-line${stale ? ' warn' : ''}">
-    <div>${text}${extra}</div>
-    <button class="btn small ${stale ? 'primary' : 'secondary'}" data-action="export">Back up now</button>
+  if (days != null) text = `Last backup: ${days === 0 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`}`;
+  const notes = {
+    never: 'Back up so your records are safe.',
+    changes: `${state.changesSinceBackup} changes since then. Back up now.`,
+    days: 'It’s been over a week. Back up now.',
+  };
+  return `<div class="backup-line${due ? ' warn' : ''}">
+    <div>${text}${due ? `<div class="note">${notes[reason]}</div>` : ''}</div>
+    <button class="btn small primary" data-action="export">Back up now</button>
   </div>`;
 }
 
@@ -437,6 +462,7 @@ async function saveClient(form) {
   await selectClient(client.id);
   toast(existing ? 'Changes saved' : 'Client added');
   await go(`#/client/${encodeURIComponent(client.id)}`);
+  await afterChange(existing ? `Client edited: ${name}` : `Client added: ${name}`);
 }
 
 async function toggleArchive(id) {
@@ -446,6 +472,7 @@ async function toggleArchive(id) {
   state.clients = await db.getAll('clients');
   toast(c.archived ? `${c.name} unarchived` : `${c.name} archived`);
   await go(`#/client/${encodeURIComponent(id)}`);
+  await afterChange(`${c.archived ? 'Client unarchived' : 'Client archived'}: ${c.name}`);
 }
 
 async function deleteClient(id) {
@@ -454,7 +481,8 @@ async function deleteClient(id) {
   const [w, b] = await Promise.all([db.getByClient('workouts', id), db.getByClient('bodyweights', id)]);
   const ok = await confirmDialog(`Delete ${c.name}?`,
     `<p>This permanently deletes <strong>${esc(c.name)}</strong>, ${plural(w.length, 'workout')} and ${plural(b.length, 'body-weight entry').replace('entrys', 'entries')}.</p>
-     <p><strong>This can’t be undone.</strong> If you might need these records, archive the client instead, or export a backup first.</p>`,
+     <p><strong>This can’t be undone.</strong> For privacy, the client is also removed from the app’s automatic snapshots.
+     If you might need these records, archive the client instead, or back up first.</p>`,
     'Delete permanently', true);
   if (!ok) return;
   await db.deleteClientCascade(id);
@@ -462,6 +490,7 @@ async function deleteClient(id) {
   if (state.selectedId === id) await selectClient(null);
   toast(`${c.name} deleted`);
   await go('#/clients');
+  await afterChange('Client deleted');
 }
 
 // ===================================================================
@@ -749,18 +778,34 @@ async function saveWorkout() {
   L.saved = true;
   clearTimeout(draftTimer);
   await db.delMeta(L.key);
-  if (isNew) {
-    state.workoutsSinceBackup += 1;
-    await db.setMeta('workoutsSinceBackup', state.workoutsSinceBackup);
-  }
   logger = null;
   toast('Workout saved');
   await go('#/workouts');
-  const n = state.workoutsSinceBackup;
-  if (isNew && n >= BACKUP_PROMPT_EVERY && n % BACKUP_PROMPT_EVERY === 0) {
+  await afterChange(`${isNew ? 'Workout logged' : 'Workout edited'}: ${clientName(L.clientId)}`);
+}
+
+function clientName(id) {
+  return state.clients.find((c) => c.id === id)?.name || 'client';
+}
+
+// Runs after every saved change to a client, workout or body weight:
+//  1. saves an automatic snapshot inside the app (the newest 10 are kept),
+//  2. counts the change, and every 10 changes asks for an external backup.
+async function afterChange(reason) {
+  try {
+    await takeAutoSnapshot(reason);
+  } catch (err) {
+    console.error('Snapshot not saved', err);
+    toast('Saved, but the automatic snapshot failed');
+  }
+  state.changesSinceBackup += 1;
+  await db.setMeta('changesSinceBackup', state.changesSinceBackup);
+  const n = state.changesSinceBackup;
+  if (n >= REMIND_AFTER_CHANGES && n % REMIND_AFTER_CHANGES === 0) {
+    await render(); // refresh the backup banner
     const ok = await confirmDialog('Time to back up',
-      `<p>You’ve logged <strong>${n} workouts</strong> since your last backup.</p>
-       <p>A backup protects your clients’ records if this phone is lost or its storage is cleared.</p>`,
+      `<p>You’ve made <strong>${n} changes</strong> since your last backup.</p>
+       <p>A backup file protects your clients’ records if this phone is lost or its storage is cleared.</p>`,
       'Back up now');
     if (ok) await exportBackup();
   }
@@ -786,13 +831,15 @@ async function discardDraft() {
 
 async function deleteWorkout() {
   const L = logger;
-  if (!(await confirmDialog('Delete this workout?', `<p>The workout from <strong>${esc(formatDate(L.existing.date))}</strong> will be deleted. This can’t be undone.</p>`, 'Delete', true))) return;
+  if (!(await confirmDialog('Delete this workout?', `<p>The workout from <strong>${esc(formatDate(L.existing.date))}</strong> will be deleted.</p>
+    <p class="small muted">If you change your mind, use Settings → Restore a snapshot.</p>`, 'Delete', true))) return;
   L.saved = true;
   await db.del('workouts', L.existing.id);
   await db.delMeta(L.key);
   logger = null;
   toast('Workout deleted');
   await go('#/workouts');
+  await afterChange(`Workout deleted: ${clientName(L.clientId)}`);
 }
 
 // ===================================================================
@@ -871,13 +918,17 @@ async function saveBodyWeight(form) {
   });
   toast('Body weight saved');
   await go('#/progress/body');
+  await afterChange(`Body weight ${existing ? 'edited' : 'added'}: ${clientName(form.dataset.client)}`);
 }
 
 async function deleteBodyWeight(id) {
-  if (!(await confirmDialog('Delete this entry?', '<p>This body-weight entry will be deleted. This can’t be undone.</p>', 'Delete', true))) return;
+  if (!(await confirmDialog('Delete this entry?', `<p>This body-weight entry will be deleted.</p>
+    <p class="small muted">If you change your mind, use Settings → Restore a snapshot.</p>`, 'Delete', true))) return;
+  const entry = await db.get('bodyweights', id);
   await db.del('bodyweights', id);
   toast('Entry deleted');
   await go('#/progress/body');
+  await afterChange(`Body weight deleted: ${clientName(entry?.clientId)}`);
 }
 
 // ===================================================================
@@ -1012,8 +1063,25 @@ async function viewProgress(tab, exerciseKey) {
 // Settings, backup & restore
 // ===================================================================
 
+function snapshotRow(sn) {
+  return `<button class="row row-button" data-action="restore-snapshot" data-id="${esc(sn.id)}">
+    <div class="row-main">
+      <div class="row-title">${esc(sn.reason || 'Snapshot')}</div>
+      <div class="row-sub">${plural(sn.counts.clients, 'client')} · ${plural(sn.counts.workouts, 'workout')} · ${sn.counts.bodyweights} body-weight entries</div>
+    </div>
+    <div class="row-side"><span class="date">${esc(shortTime(sn.createdAt))}</span></div>
+  </button>`;
+}
+
+// "20:58" for today, otherwise "5 Dec, 20:58".
+function shortTime(ts) {
+  const d = new Date(ts);
+  const time = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return todayStr(d) === todayStr() ? time : `${formatDateShort(todayStr(d))}, ${time}`;
+}
+
 async function viewSettings() {
-  const snap = await getImportSnapshotInfo();
+  const [snap, snapshots] = await Promise.all([getImportSnapshotInfo(), listAutoSnapshots()]);
   let usage = '';
   try {
     const est = await navigator.storage?.estimate?.();
@@ -1032,17 +1100,26 @@ async function viewSettings() {
     </div>
     <p class="hint">Used for new entries and for showing weights. Saved records keep the unit they were entered in, so switching never changes your data.</p>
 
-    <h2>Backup</h2>
+    <h2>Backup file</h2>
     ${backupLine()}
     <div class="notice warn"><strong>Backup files contain your clients’ data</strong> (names, contact details, notes, workouts and body weight) and are not encrypted.
       Save them somewhere private, such as a folder in your iCloud Drive. Don’t send them by email or messaging apps.</div>
-    <button class="btn primary block" data-action="export">Export backup</button>
-    <p class="hint">On iPhone, choose “Save to Files” in the share sheet. The file is named like client-log-backup-${todayStr()}.json.</p>
-    <label class="btn secondary block">Import backup…
+    <p class="hint">“Back up now” opens the share sheet: choose <strong>Save to Files</strong>, pick a private folder, then tap Save.
+      The file is named like client-log-backup-${todayStr()}.json.</p>
+    <button class="btn secondary block" data-action="download-backup">Download backup file</button>
+    <p class="hint">Use this if the share sheet doesn’t work.</p>
+    <label class="btn secondary block">Import backup file…
       <input type="file" id="import-file" class="visually-hidden" accept=".json,application/json,text/plain"></label>
     <p class="hint">Import checks the whole file first and saves your current data before replacing anything.</p>
-    ${snap ? `<button class="btn ghost block" data-action="undo-import">Undo last import</button>
-      <p class="hint">Brings back the data that was on this phone before the last import (${esc(formatDateTime(snap.createdAt))}: ${plural(snap.counts.clients, 'client')}, ${plural(snap.counts.workouts, 'workout')}).</p>` : ''}
+
+    <h2>Restore a snapshot</h2>
+    <p class="hint">The app saves a snapshot inside itself after every change and keeps the last ${AUTO_SNAPSHOT_LIMIT}.
+      Snapshots stay on this phone, so they don’t replace backup files.</p>
+    ${snapshots.length
+      ? `<div class="list">${snapshots.map(snapshotRow).join('')}</div>`
+      : '<p class="muted small">No snapshots yet. One is saved automatically each time you change a client, workout or body weight.</p>'}
+    ${snap ? `<button class="btn ghost block" data-action="undo-import">Undo last restore</button>
+      <p class="hint">Brings back the data from just before the last restore (${esc(formatDateTime(snap.createdAt))}: ${plural(snap.counts.clients, 'client')}, ${plural(snap.counts.workouts, 'workout')}).</p>` : ''}
 
     <h2>Storage on this phone</h2>
     <ul class="status-list">
@@ -1056,36 +1133,100 @@ async function viewSettings() {
     <p class="muted small">Client Log v${APP_VERSION}</p>`;
 }
 
+// "Back up now": one tap opens the share sheet (Save to Files). Where sharing files
+// isn't possible, the file is downloaded instead.
 async function exportBackup() {
-  let file;
-  try {
-    file = backupToFile(await buildBackup());
-  } catch (err) {
-    await alertDialog('Export failed', `<p>${esc(err.message)}</p>`);
-    return;
-  }
-  await deliverBackup(file);
+  const file = await makeBackupFile();
+  if (!file) return;
+  const shareable = shareableFile(file);
+  if (shareable) await shareBackup(shareable);
+  else await downloadBackup(file);
 }
 
-async function deliverBackup(file) {
+async function makeBackupFile() {
   try {
-    const how = await saveFile(file);
-    await markBackedUp();
-    state.lastBackupAt = Date.now();
-    state.workoutsSinceBackup = 0;
-    toast(how === 'shared' ? 'Backup saved' : 'Backup downloaded');
-    await render();
+    return backupToFile(await buildBackup());
   } catch (err) {
-    if (err.name === 'AbortError') { toast('Backup cancelled. Nothing was saved.'); return; }
+    await alertDialog('Backup failed', `<p>${esc(err.message)}</p>`);
+    return null;
+  }
+}
+
+async function shareBackup(file) {
+  try {
+    await shareFile(file);
+    await recordBackup('Backup saved');
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      // iPhone reports "cancelled" both when the sheet is closed and sometimes after Save to Files.
+      const saved = await askYesNo('Did you save the file?',
+        `<p>The share sheet closed. If you chose <strong>Save to Files</strong> and saved <strong>${esc(file.name)}</strong>, tap Yes.</p>`,
+        'Yes, saved', 'No');
+      if (saved) await recordBackup('Backup recorded');
+      else toast('Not backed up. Last backup unchanged.');
+      return;
+    }
     if (err.name === 'NotAllowedError') {
       // The phone wants a fresh tap before opening the share sheet.
-      if (await confirmDialog('Backup ready', `<p>Your backup file <strong>${esc(file.name)}</strong> is ready.</p>`, 'Save backup file')) {
-        await deliverBackup(file);
+      if (await confirmDialog('Backup ready', `<p>Your backup file <strong>${esc(file.name)}</strong> is ready.</p>`, 'Open share sheet')) {
+        await shareBackup(file);
       }
       return;
     }
-    await alertDialog('Backup failed', `<p>${esc(err.message)}</p>`);
+    const download = await confirmDialog('Share sheet didn’t open', `<p>${esc(err.message)}</p><p>Download the backup file instead?</p>`, 'Download backup file');
+    if (download) await downloadBackup(file);
   }
+}
+
+// "Download backup file": a plain download, then ask whether it worked.
+async function downloadBackup(file) {
+  file = file || await makeBackupFile();
+  if (!file) return;
+  downloadFile(file);
+  const saved = await askYesNo('Did the file download?',
+    `<p>Check that <strong>${esc(file.name)}</strong> was saved (on iPhone: the Files app → Downloads).</p>`,
+    'Yes, it downloaded', 'No');
+  if (saved) await recordBackup('Backup recorded');
+  else toast('Not backed up. Last backup unchanged.');
+}
+
+async function recordBackup(message) {
+  await markBackedUp();
+  state.lastBackupAt = Date.now();
+  state.changesSinceBackup = 0;
+  toast(message);
+  await render();
+}
+
+async function askYesNo(title, bodyHtml, yesLabel, noLabel) {
+  const value = await showModal(title, bodyHtml, [
+    { label: noLabel, value: false, kind: 'ghost' },
+    { label: yesLabel, value: true, kind: 'primary' },
+  ]);
+  return value === true;
+}
+
+async function restoreSnapshot(id) {
+  const list = await listAutoSnapshots();
+  const sn = list.find((x) => x.id === id);
+  if (!sn) { toast('That snapshot no longer exists'); return; }
+  const [cc, wc, bc] = await Promise.all([db.count('clients'), db.count('workouts'), db.count('bodyweights')]);
+  const ok = await confirmDialog('Restore this snapshot?',
+    `<p>Snapshot from <strong>${esc(formatDateTime(sn.createdAt))}</strong> (${esc(sn.reason || '')}): ${plural(sn.counts.clients, 'client')}, ${plural(sn.counts.workouts, 'workout')}, ${sn.counts.bodyweights} body-weight entries.</p>
+     <p>This will <strong>replace everything</strong> currently in the app (${plural(cc, 'client')}, ${plural(wc, 'workout')}, ${bc} body-weight entries).</p>
+     <p>Your current data is saved first. If you change your mind, use <strong>Undo last restore</strong>.</p>`,
+    'Replace and restore', true);
+  if (!ok) return;
+  try {
+    await restoreAutoSnapshot(id);
+  } catch (err) {
+    await alertDialog('Restore failed', `<p><strong>Nothing was changed.</strong> ${esc(err.message)}</p>`);
+    return;
+  }
+  await loadState();
+  updateDock();
+  toast('Snapshot restored');
+  await go('#/clients');
 }
 
 async function importBackup(input) {
@@ -1110,7 +1251,7 @@ async function importBackup(input) {
   const ok = await confirmDialog('Restore this backup?',
     `<p>Backup from <strong>${esc(when)}</strong>: ${plural(v.counts.clients, 'client')}, ${plural(v.counts.workouts, 'workout')}, ${v.counts.bodyweights} body-weight entries.</p>
      <p>This will <strong>replace everything</strong> currently on this phone (${plural(cc, 'client')}, ${plural(wc, 'workout')}, ${bc} body-weight entries).</p>
-     <p>Your current data is saved first. If you change your mind, use <strong>Undo last import</strong> in Settings.</p>`,
+     <p>Your current data is saved first. If you change your mind, use <strong>Undo last restore</strong> in Settings.</p>`,
     'Replace and restore', true);
   if (!ok) return;
   try {
@@ -1128,9 +1269,9 @@ async function importBackup(input) {
 async function undoImport() {
   const snap = await getImportSnapshotInfo();
   if (!snap) return;
-  const ok = await confirmDialog('Undo last import?',
-    `<p>This replaces the current data with what was on this phone before the last import (${esc(formatDateTime(snap.createdAt))}).</p>`,
-    'Undo import', true);
+  const ok = await confirmDialog('Undo last restore?',
+    `<p>This replaces the current data with what was in the app just before the last restore (${esc(formatDateTime(snap.createdAt))}).</p>`,
+    'Undo restore', true);
   if (!ok) return;
   try {
     await undoLastImport();
@@ -1140,7 +1281,7 @@ async function undoImport() {
   }
   await loadState();
   updateDock();
-  toast('Import undone');
+  toast('Restore undone');
   await go('#/clients');
 }
 
@@ -1257,6 +1398,8 @@ const actions = {
   'toggle-archive': (el) => toggleArchive(el.dataset.id),
   'delete-client': (el) => deleteClient(el.dataset.id),
   'export': () => exportBackup(),
+  'download-backup': () => downloadBackup(),
+  'restore-snapshot': (el) => restoreSnapshot(el.dataset.id),
   'undo-import': () => undoImport(),
   'set-unit': async (el) => {
     state.unit = el.dataset.unit;
@@ -1292,7 +1435,7 @@ const actions = {
 };
 
 const LOGGER_ACTIONS = new Set(['add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
-const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'repeat-last', 'log-workout']);
+const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'repeat-last', 'log-workout', 'download-backup', 'restore-snapshot']);
 
 async function onClick(e) {
   const el = e.target.closest('[data-action]');

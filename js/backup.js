@@ -8,13 +8,16 @@
 // It contains client data and is NOT encrypted.
 
 import * as db from './db.js';
-import { isDateStr, todayStr } from './util.js';
+import { isDateStr, todayStr, daysSinceTimestamp } from './util.js';
 import { UNITS } from './units.js';
 
 export const APP_ID = 'client-log';
 export const FORMAT_VERSION = 1;
-const SNAPSHOT_ID = 'before-import';
+const SNAPSHOT_ID = 'before-import'; // the undo copy saved before any restore
 const MAX_ERRORS = 20;
+export const AUTO_SNAPSHOT_LIMIT = 10;
+export const REMIND_AFTER_CHANGES = 10;
+export const REMIND_AFTER_DAYS = 7;
 
 export async function buildBackup() {
   const [clients, workouts, bodyweights, unit] = await Promise.all([
@@ -38,19 +41,26 @@ export function backupToFile(backup, name = backupFileName()) {
   return new File([JSON.stringify(backup, null, 1)], name, { type: 'application/json' });
 }
 
-// On a phone, opens the share sheet ("Save to Files"). Elsewhere, downloads the file.
-// Returns 'shared' or 'downloaded'. Throws AbortError if the person cancels.
-export async function saveFile(file) {
+// The file to hand to the share sheet, or null if this device can't share files
+// (then the app downloads the file instead). Only used on touch devices (phones).
+export function shareableFile(file) {
   const touch = window.matchMedia('(pointer: coarse)').matches;
-  if (touch && navigator.canShare) {
-    const asText = new File([file], file.name, { type: 'text/plain' });
-    for (const f of [file, asText]) {
-      if (navigator.canShare({ files: [f] })) {
-        await navigator.share({ files: [f] });
-        return 'shared';
-      }
-    }
+  if (!touch || !navigator.canShare) return null;
+  const asText = new File([file], file.name, { type: 'text/plain' });
+  for (const f of [file, asText]) {
+    if (navigator.canShare({ files: [f] })) return f;
   }
+  return null;
+}
+
+// Opens the iPhone share sheet. Throws AbortError if it is closed without sharing.
+// (iPhone sometimes reports AbortError even after "Save to Files", so the app asks.)
+export async function shareFile(file) {
+  await navigator.share({ files: [file] });
+}
+
+// Starts a normal file download.
+export function downloadFile(file) {
   const url = URL.createObjectURL(file);
   const a = document.createElement('a');
   a.href = url;
@@ -59,12 +69,54 @@ export async function saveFile(file) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
-  return 'downloaded';
 }
 
 export async function markBackedUp() {
   await db.setMeta('lastBackupAt', Date.now());
-  await db.setMeta('workoutsSinceBackup', 0);
+  await db.setMeta('changesSinceBackup', 0);
+}
+
+// Is an external backup due? Yes after 10 changes or 7 days, whichever comes first
+// (or if there has never been one and there is data to protect).
+export function backupStatus({ lastBackupAt, changes, hasData, now = new Date() }) {
+  const days = lastBackupAt ? daysSinceTimestamp(lastBackupAt, now) : null;
+  let reason = null;
+  if (hasData) {
+    if (!lastBackupAt) reason = 'never';
+    else if (changes >= REMIND_AFTER_CHANGES) reason = 'changes';
+    else if (days >= REMIND_AFTER_DAYS) reason = 'days';
+  }
+  return { days, due: reason !== null, reason };
+}
+
+// ---------- Automatic snapshots inside the app ----------
+
+let lastSnapshotAt = 0;
+
+// Saves a copy of all data now, labelled with what just changed. Keeps the newest 10.
+export async function takeAutoSnapshot(reason) {
+  const createdAt = Math.max(Date.now(), lastSnapshotAt + 1); // always newer than the last one
+  lastSnapshotAt = createdAt;
+  const backup = await buildBackup();
+  await db.addAutoSnapshot({ id: `auto-${createdAt}`, kind: 'auto', createdAt, reason, backup }, AUTO_SNAPSHOT_LIMIT);
+}
+
+const countsOf = (data) => ({ clients: data.clients.length, workouts: data.workouts.length, bodyweights: data.bodyweights.length });
+
+// Newest first: [{ id, createdAt, reason, counts }]
+export async function listAutoSnapshots() {
+  const all = await db.getAll('snapshots');
+  return all.filter((s) => s.kind === 'auto')
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map((s) => ({ id: s.id, createdAt: s.createdAt, reason: s.reason, counts: countsOf(s.backup.data) }));
+}
+
+// Restores an automatic snapshot, exactly like importing a file: checked first, current data
+// saved for "Undo last restore", then replaced all-or-nothing.
+export async function restoreAutoSnapshot(id) {
+  const snap = await db.get('snapshots', id);
+  if (!snap || snap.kind !== 'auto') throw new Error('That snapshot no longer exists.');
+  return restoreBackup(snap.backup);
 }
 
 // ---------- Checking a backup file before it is used ----------
@@ -184,14 +236,13 @@ export async function restoreBackup(obj) {
 export async function getImportSnapshotInfo() {
   const snap = await db.get('snapshots', SNAPSHOT_ID);
   if (!snap) return null;
-  const d = snap.backup.data;
-  return { createdAt: snap.createdAt, counts: { clients: d.clients.length, workouts: d.workouts.length, bodyweights: d.bodyweights.length } };
+  return { createdAt: snap.createdAt, counts: countsOf(snap.backup.data) };
 }
 
 // Puts back the data saved just before the last import (also all-or-nothing).
 export async function undoLastImport() {
   const snap = await db.get('snapshots', SNAPSHOT_ID);
-  if (!snap) throw new Error('There is no import to undo.');
+  if (!snap) throw new Error('There is no restore to undo.');
   const unit = UNITS.includes(snap.backup.settings?.unit) ? snap.backup.settings.unit : null;
   await db.replaceAll(snap.backup.data, { unit, deleteSnapshot: SNAPSHOT_ID });
 }

@@ -131,16 +131,33 @@ export async function deleteClientCascade(clientId) {
     };
   }
   tx.objectStore('meta').delete(IDBKeyRange.bound(`draft:${clientId}:`, `draft:${clientId}:￿`));
-  const snapStore = tx.objectStore('snapshots');
-  const snapReq = snapStore.get('before-import');
-  snapReq.onsuccess = () => {
-    const snap = snapReq.result;
-    if (!snap) return;
+  // Remove the client from every saved copy (automatic snapshots and the undo copy).
+  const cursorReq = tx.objectStore('snapshots').openCursor();
+  cursorReq.onsuccess = () => {
+    const cursor = cursorReq.result;
+    if (!cursor) return;
+    const snap = cursor.value;
     const data = snap.backup.data;
     data.clients = data.clients.filter((c) => c.id !== clientId);
     data.workouts = data.workouts.filter((w) => w.clientId !== clientId);
     data.bodyweights = data.bodyweights.filter((b) => b.clientId !== clientId);
-    snapStore.put(snap);
+    cursor.update(snap);
+    cursor.continue();
+  };
+  await done;
+}
+
+// Saves an automatic snapshot and deletes the oldest ones beyond `keep`, in one transaction.
+export async function addAutoSnapshot(snap, keep) {
+  const d = await openDB();
+  const tx = d.transaction('snapshots', 'readwrite');
+  const done = finished(tx);
+  const store = tx.objectStore('snapshots');
+  store.put(snap);
+  const req = store.getAll();
+  req.onsuccess = () => {
+    const autos = req.result.filter((s) => s.kind === 'auto').sort((a, b) => b.createdAt - a.createdAt);
+    for (const old of autos.slice(keep)) store.delete(old.id);
   };
   await done;
 }

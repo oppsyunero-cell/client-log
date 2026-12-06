@@ -89,7 +89,9 @@ Open the app → tap the client chip → pick the client → **Workouts → + Ne
 iPhone storage for web apps is "best effort": iOS may clear it under storage pressure, and a lost or reset phone loses it. **Backups are the real safety net.**
 - The app asks for **persistent storage** at start-up. If the phone says no (or doesn't support it), a warning is shown on the main screen and in Settings.
 - **"Last backup: X days ago"** is always shown on the main screen.
-- **After every 5 logged workouts** since the last backup, the app prompts for a backup after saving.
+- **Automatic snapshots:** after every change to a client, workout or body weight, the app saves a snapshot inside itself and keeps the last 10. Settings → **Restore a snapshot** restores one all-or-nothing (with **Undo last restore**). Snapshots stay on the phone, so they don't replace backup files.
+- **One-tap backup file:** "Back up now" opens the share sheet (choose Save to Files). If iPhone reports it was cancelled, the app asks "Did you save the file?" and only updates Last backup on Yes. **Download backup file** is a fallback.
+- **Reminder:** after **10 changes or 7 days** since the last backup file, whichever comes first, the banner turns orange; the app asks at every 10th change and once a day on opening.
 - The app warns if it is open in Safari instead of the installed home-screen app.
 
 ### Backups and privacy
