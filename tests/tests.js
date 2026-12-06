@@ -629,6 +629,7 @@ await test('Validation rejects damaged workouts', () => {
     'bad exercise': (d) => { d.plans[0].exercises = ['Squat', 5]; },
     'duplicate id': (d) => { d.plans[1].id = d.plans[0].id; },
     'bad position': (d) => { d.plans[0].order = 'first'; },
+    'format 2 without a workouts list': (d) => { d.plans = undefined; },
   };
   for (const [label, damage] of Object.entries(cases)) {
     const data = sampleData('v');

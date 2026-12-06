@@ -157,8 +157,11 @@ export function validateBackup(obj) {
   if (!isObj(d)) return fail(['The backup contains no data section.']);
   const missing = ['clients', 'workouts', 'bodyweights'].filter((k) => !Array.isArray(d[k]));
   if (missing.length) return fail(missing.map((k) => `The "${k}" list is missing.`));
-  if (d.plans != null && !Array.isArray(d.plans)) return fail(['The "plans" list is not valid.']);
-  const plans = d.plans || []; // files from before workout plans existed have none
+  // Format 1 files were made before workouts (plans) existed, so they have none. From format 2 the list must be there.
+  if (obj.formatVersion >= 2 ? !Array.isArray(d.plans) : (d.plans != null && !Array.isArray(d.plans))) {
+    return fail(['The "plans" (workouts) list is missing or not valid.']);
+  }
+  const plans = d.plans || [];
 
   const errors = [];
   const add = (msg) => errors.push(msg);

@@ -194,7 +194,29 @@ async function go(hash) {
   await render();
 }
 
+// Leaving the workout editor with unsaved changes: ask first. Returns true if it's OK to leave.
+let askingToLeavePlan = false;
+async function confirmLeavePlan() {
+  if (!planEdit || !planEdit.dirty) { planEdit = null; return true; }
+  if (askingToLeavePlan) return false;
+  askingToLeavePlan = true;
+  try {
+    const ok = await confirmDialog('Discard changes?', `<p>Your changes to the workout <strong>${esc(planEdit.name.trim() || '(no name)')}</strong> haven’t been saved.</p>`, 'Discard', true);
+    if (ok) planEdit = null;
+    return ok;
+  } finally {
+    askingToLeavePlan = false;
+  }
+}
+
 async function render() {
+  if (planEdit && location.hash !== planEdit.hash) {
+    const stayHash = planEdit.hash;
+    if (!(await confirmLeavePlan())) {
+      if (location.hash !== stayHash) history.replaceState(null, '', stayHash); // stay in the editor
+      return;
+    }
+  }
   const token = ++renderCount;
   if (logger) { flushDraft(); logger = null; }
   planEdit = null;
@@ -224,7 +246,12 @@ async function render() {
       case 'session':
       case 'workout': // old address for a logged session
         tab = 'sessions'; view = await viewLogger(parts[1] || 'new'); break;
-      case 'progress': tab = 'progress'; view = await viewProgress(parts[1] || 'body'); break;
+      case 'progress':
+        if (parts[1] === 'exercises' && parts[2]) { // old address of an exercise's history
+          history.replaceState(null, '', `#/exercise/${encodeURIComponent(parts[2])}`);
+          tab = 'workouts'; view = await viewExerciseHistory(parts[2]); break;
+        }
+        tab = 'progress'; view = await viewProgress(parts[1] || 'body'); break;
       case 'bodyweight': tab = 'progress'; view = await viewBodyWeightForm(parts[1] || 'new'); break;
       case 'settings': tab = 'settings'; view = await viewSettings(); break;
       default: tab = 'clients'; view = await viewClients();
@@ -1171,7 +1198,7 @@ async function viewPlanEdit(id) {
       <button class="btn primary" data-action="plan-save">${plan ? 'Save changes' : 'Save workout'}</button>
     </div>
     ${plan ? '<button class="btn danger-outline block" data-action="plan-delete">Delete workout</button>' : ''}`;
-  return { html, after: () => { planEdit = E; } };
+  return { html, after: () => { E.hash = location.hash; planEdit = E; } };
 }
 
 function planExercisesHtml(E) {
@@ -1414,7 +1441,18 @@ async function saveQuickSet(form) {
   const session = addSetToToday(sessions, {
     clientId: c.id, name, set: { reps: reps.value, weight: weight.value }, unit: state.unit, today, newId, now: Date.now(),
   });
-  await db.put('workouts', session);
+  // If that session has unsaved edits (a draft), add the set there too, so saving the
+  // draft later can't drop it. Both are written together (all or nothing).
+  const key = draftKey(c.id, session.id);
+  const draft = await db.getMeta(key, null);
+  const meta = [];
+  if (draft) {
+    const merged = addSetToToday([{ ...draft, id: session.id, clientId: c.id, date: today }], {
+      clientId: c.id, name, set: { reps: reps.value, weight: weight.value }, unit: state.unit, today, newId, now: Date.now(),
+    });
+    meta.push({ key, value: { ...draft, exercises: merged.exercises } });
+  }
+  await db.putWithMeta('workouts', session, meta);
   toast('Set added to today’s session');
   await render();
   await afterChange(`Set added: ${name} · ${c.name}`, c.id);
@@ -1693,6 +1731,7 @@ async function switchClient(id) {
   const c = state.clients.find((x) => x.id === id);
   if (!c) return;
   closeOverlay();
+  if (!(await confirmLeavePlan())) return;
   if (logger) { flushDraft(); logger = null; }
   await selectClient(id);
   state.weekOffset = 0;

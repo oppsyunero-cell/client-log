@@ -115,6 +115,16 @@ export async function putMany(store, values) {
   await done;
 }
 
+// Saves one record plus some meta records (e.g. a draft) in one transaction.
+export async function putWithMeta(store, value, metaRecords) {
+  const d = await openDB();
+  const tx = d.transaction([store, 'meta'], 'readwrite');
+  const done = finished(tx);
+  tx.objectStore(store).put(value);
+  for (const m of metaRecords) tx.objectStore('meta').put(m);
+  await done;
+}
+
 export async function del(store, id) {
   const d = await openDB();
   const tx = d.transaction(store, 'readwrite');
