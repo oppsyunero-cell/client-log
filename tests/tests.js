@@ -430,6 +430,19 @@ await test('Snapshots: deleting a client also removes them from every snapshot',
   }
 });
 
+await test('Snapshots: deleting a client also wipes their name from snapshot labels', async () => {
+  await freshDb();
+  await seed(sampleData('q'));
+  await takeAutoSnapshot('Workout logged: q Alice', 'q-c1');
+  await takeAutoSnapshot('Client edited: q Alice'); // older style, no client id: matched by name
+  await takeAutoSnapshot('Workout logged: q Ben', 'q-c2');
+  await db.deleteClientCascade('q-c1');
+  const list = await listAutoSnapshots();
+  assert(list.length === 3, 'all 3 snapshots kept');
+  for (const s of list) assert(!s.reason.includes('Alice'), `name gone from label "${s.reason}"`);
+  assert(list.some((s) => s.reason === 'Workout logged: q Ben'), 'other client\'s label kept');
+});
+
 await test('Snapshots are never included in backup files', async () => {
   await freshDb();
   await seed(sampleData('x'));

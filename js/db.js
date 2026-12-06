@@ -5,7 +5,7 @@
 //   workouts     one record per workout, tagged with clientId
 //   bodyweights  one record per weigh-in, tagged with clientId
 //   meta         small settings: preferred unit, last backup date, drafts...
-//   snapshots    the automatic copy saved before an import (for "Undo last import")
+//   snapshots    automatic copies: the last 10 changes, plus the one saved before a restore
 
 const DB_VERSION = 1;
 let dbName = 'client-log';
@@ -112,13 +112,17 @@ export function delMeta(key) {
 
 // Deletes a client and every workout, weigh-in and draft that belongs to them,
 // in one transaction: either all of it is deleted or none of it is.
-// Also removes the client from the "before import" copy, so "delete permanently"
+// Also removes the client (records and name) from every snapshot, so "delete permanently"
 // really is permanent.
 export async function deleteClientCascade(clientId) {
   const d = await openDB();
   const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'meta', 'snapshots'], 'readwrite');
   const done = finished(tx);
-  tx.objectStore('clients').delete(clientId);
+  const clientsStore = tx.objectStore('clients');
+  const nameReq = clientsStore.get(clientId);
+  let deletedName = null;
+  nameReq.onsuccess = () => { deletedName = nameReq.result?.name || null; };
+  clientsStore.delete(clientId);
   for (const s of ['workouts', 'bodyweights']) {
     const store = tx.objectStore(s);
     const req = store.index('clientId').openKeyCursor(IDBKeyRange.only(clientId));
@@ -131,12 +135,18 @@ export async function deleteClientCascade(clientId) {
     };
   }
   tx.objectStore('meta').delete(IDBKeyRange.bound(`draft:${clientId}:`, `draft:${clientId}:￿`));
-  // Remove the client from every saved copy (automatic snapshots and the undo copy).
+  // Remove the client from every saved copy (automatic snapshots and the undo copy),
+  // including their name in a snapshot's label. (Requests in one transaction run in order,
+  // so the name has been read before this cursor starts.)
   const cursorReq = tx.objectStore('snapshots').openCursor();
   cursorReq.onsuccess = () => {
     const cursor = cursorReq.result;
     if (!cursor) return;
     const snap = cursor.value;
+    if (snap.clientId === clientId || (deletedName && typeof snap.reason === 'string' && snap.reason.includes(deletedName))) {
+      snap.reason = 'Change for a deleted client';
+      snap.clientId = null;
+    }
     const data = snap.backup.data;
     data.clients = data.clients.filter((c) => c.id !== clientId);
     data.workouts = data.workouts.filter((w) => w.clientId !== clientId);

@@ -462,7 +462,7 @@ async function saveClient(form) {
   await selectClient(client.id);
   toast(existing ? 'Changes saved' : 'Client added');
   await go(`#/client/${encodeURIComponent(client.id)}`);
-  await afterChange(existing ? `Client edited: ${name}` : `Client added: ${name}`);
+  await afterChange(existing ? `Client edited: ${name}` : `Client added: ${name}`, client.id);
 }
 
 async function toggleArchive(id) {
@@ -472,7 +472,7 @@ async function toggleArchive(id) {
   state.clients = await db.getAll('clients');
   toast(c.archived ? `${c.name} unarchived` : `${c.name} archived`);
   await go(`#/client/${encodeURIComponent(id)}`);
-  await afterChange(`${c.archived ? 'Client unarchived' : 'Client archived'}: ${c.name}`);
+  await afterChange(`${c.archived ? 'Client unarchived' : 'Client archived'}: ${c.name}`, c.id);
 }
 
 async function deleteClient(id) {
@@ -781,7 +781,7 @@ async function saveWorkout() {
   logger = null;
   toast('Workout saved');
   await go('#/workouts');
-  await afterChange(`${isNew ? 'Workout logged' : 'Workout edited'}: ${clientName(L.clientId)}`);
+  await afterChange(`${isNew ? 'Workout logged' : 'Workout edited'}: ${clientName(L.clientId)}`, L.clientId);
 }
 
 function clientName(id) {
@@ -791,9 +791,9 @@ function clientName(id) {
 // Runs after every saved change to a client, workout or body weight:
 //  1. saves an automatic snapshot inside the app (the newest 10 are kept),
 //  2. counts the change, and every 10 changes asks for an external backup.
-async function afterChange(reason) {
+async function afterChange(reason, clientId = null) {
   try {
-    await takeAutoSnapshot(reason);
+    await takeAutoSnapshot(reason, clientId);
   } catch (err) {
     console.error('Snapshot not saved', err);
     toast('Saved, but the automatic snapshot failed');
@@ -839,7 +839,7 @@ async function deleteWorkout() {
   logger = null;
   toast('Workout deleted');
   await go('#/workouts');
-  await afterChange(`Workout deleted: ${clientName(L.clientId)}`);
+  await afterChange(`Workout deleted: ${clientName(L.clientId)}`, L.clientId);
 }
 
 // ===================================================================
@@ -918,7 +918,7 @@ async function saveBodyWeight(form) {
   });
   toast('Body weight saved');
   await go('#/progress/body');
-  await afterChange(`Body weight ${existing ? 'edited' : 'added'}: ${clientName(form.dataset.client)}`);
+  await afterChange(`Body weight ${existing ? 'edited' : 'added'}: ${clientName(form.dataset.client)}`, form.dataset.client);
 }
 
 async function deleteBodyWeight(id) {
@@ -928,7 +928,7 @@ async function deleteBodyWeight(id) {
   await db.del('bodyweights', id);
   toast('Entry deleted');
   await go('#/progress/body');
-  await afterChange(`Body weight deleted: ${clientName(entry?.clientId)}`);
+  await afterChange(`Body weight deleted: ${clientName(entry?.clientId)}`, entry?.clientId);
 }
 
 // ===================================================================

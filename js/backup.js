@@ -94,11 +94,12 @@ export function backupStatus({ lastBackupAt, changes, hasData, now = new Date() 
 let lastSnapshotAt = 0;
 
 // Saves a copy of all data now, labelled with what just changed. Keeps the newest 10.
-export async function takeAutoSnapshot(reason) {
+// clientId (if the change was about one client) lets the label be wiped if that client is deleted.
+export async function takeAutoSnapshot(reason, clientId = null) {
   const createdAt = Math.max(Date.now(), lastSnapshotAt + 1); // always newer than the last one
   lastSnapshotAt = createdAt;
   const backup = await buildBackup();
-  await db.addAutoSnapshot({ id: `auto-${createdAt}`, kind: 'auto', createdAt, reason, backup }, AUTO_SNAPSHOT_LIMIT);
+  await db.addAutoSnapshot({ id: `auto-${createdAt}`, kind: 'auto', createdAt, reason, clientId, backup }, AUTO_SNAPSHOT_LIMIT);
 }
 
 const countsOf = (data) => ({ clients: data.clients.length, workouts: data.workouts.length, bodyweights: data.bodyweights.length });
