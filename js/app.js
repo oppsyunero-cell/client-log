@@ -21,18 +21,23 @@ import {
 } from './util.js';
 import { UNITS, convert, fmtNum, fmtWeight, weightStep, parseNumberInput } from './units.js';
 import {
-  latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
-  exerciseKey, loggedExercises, lastDone, exerciseHistory, exerciseNumbers, compareLatest, startFromPlan, addSetToToday,
-  unusualSets,
+  REST_DEFAULT, REST_CHOICES, startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest,
+} from './timer.js';
+import {
+  workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
+  exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, addSetToToday,
+  unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays,
 } from './workouts.js';
 
-const APP_VERSION = '1.1.1';
+const APP_VERSION = '1.2.0';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
 const dockAction = document.getElementById('dock-action');
 const overlayRoot = document.getElementById('overlay-root');
 const toastEl = document.getElementById('toast');
+const restPillEl = document.getElementById('rest-pill');
+const fabEl = document.getElementById('fab');
 
 const state = {
   clients: [],
@@ -77,6 +82,7 @@ async function start() {
     console.error('Starting snapshot not saved', err);
   }
   await checkStorage();
+  await loadRestTimer().catch((err) => console.error('Timer not loaded', err));
   updateDock();
   document.addEventListener('click', onClick);
   document.addEventListener('input', onInput);
@@ -85,7 +91,10 @@ async function start() {
   document.addEventListener('keydown', onKeyDown);
   document.addEventListener('focusin', onFocusIn);
   document.addEventListener('click', onFocusIn);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushDraft(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushDraft();
+    else updateRestPill(); // back from the lock screen: the time left is worked out from the clock
+  });
   window.addEventListener('pagehide', flushDraft);
   window.addEventListener('hashchange', render);
   if (!location.hash) history.replaceState(null, '', '#/clients');
@@ -159,7 +168,7 @@ function initials(name) {
 }
 
 // The bar above the tabs: current client on the left, and the green pill on the right.
-// The pill says "Log Session", or "Save" while a session is open in the logger.
+// The pill says "Today" (log sets for today), or "Save" while the full session form is open.
 function updateDock() {
   const c = selectedClient();
   clientSwitch.innerHTML = c
@@ -169,19 +178,19 @@ function updateDock() {
     dockAction.textContent = 'Save';
     dockAction.dataset.action = 'save-workout';
   } else {
-    dockAction.textContent = 'Log Session';
+    dockAction.textContent = 'Today';
     dockAction.dataset.action = 'log-workout';
   }
 }
 
-// Green "Log Session" pill: start a new session for the current client.
+// Green "Today" pill: today's exercises for the current client (pick or add one to log sets).
 async function logWorkout() {
   if (!selectedClient()) {
     openSwitcher();
     toast('Choose a client first');
     return;
   }
-  await go('#/session/new');
+  await go(`#/day/${todayStr()}`);
 }
 
 // ===================================================================
@@ -225,6 +234,8 @@ async function render() {
   if (logger) { flushDraft(); logger = null; }
   planEdit = null;
   closeOverlay();
+  fabEl.hidden = true; // only the exercise screen shows the +
+  document.body.classList.remove('has-fab');
   const parts = routeParts();
   let tab = '';
   let view;
@@ -242,18 +253,20 @@ async function render() {
         tab = 'workouts';
         if (parts[1] === 'new') view = await viewPlanEdit(null);
         else if (parts[2] === 'edit') view = await viewPlanEdit(parts[1]);
+        else if (parts[2] === 'ex') view = await viewPlanExercise(parts[1], Number(parts[3]));
         else view = await viewPlan(parts[1]);
         break;
       case 'exercises': tab = 'workouts'; view = await viewAllExercises(); break;
-      case 'exercise': tab = 'workouts'; view = await viewExerciseHistory(parts[1] || ''); break;
+      case 'exercise': tab = 'workouts'; view = await viewExercise(parts[1] || ''); break;
       case 'sessions': tab = 'sessions'; view = await viewSessions(); break;
+      case 'day': tab = 'sessions'; view = await viewDay(parts[1] || todayStr()); break;
       case 'session':
       case 'workout': // old address for a logged session
         tab = 'sessions'; view = await viewLogger(parts[1] || 'new'); break;
       case 'progress':
         if (parts[1] === 'exercises' && parts[2]) { // old address of an exercise's history
           history.replaceState(null, '', `#/exercise/${encodeURIComponent(parts[2])}`);
-          tab = 'workouts'; view = await viewExerciseHistory(parts[2]); break;
+          tab = 'workouts'; view = await viewExercise(parts[2]); break;
         }
         tab = 'progress'; view = await viewProgress(parts[1] || 'body'); break;
       case 'bodyweight': tab = 'progress'; view = await viewBodyWeightForm(parts[1] || 'new'); break;
@@ -295,33 +308,11 @@ function noClientView() {
 
 const sortRecent = (list) => list.sort((a, b) => (a.date === b.date ? (b.createdAt || 0) - (a.createdAt || 0) : (a.date < b.date ? 1 : -1)));
 
-function workoutTitle(w) {
-  const names = w.exercises.map((e) => e.name).filter(Boolean);
-  if (!names.length) return 'Session';
-  return names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2} more` : '');
-}
-
 function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
 
 // "4,250 kg" (whole number, in the preferred unit), or a dash when there's no weight.
 function fmtVolume(v) {
   return v > 0 ? `${Math.round(v).toLocaleString('en-GB')} ${state.unit}` : '—';
-}
-
-// One session as a list row: date + exercise count on the left, volume + relative date on the right.
-function workoutRow(w) {
-  const sets = setCount(w);
-  return `<a class="row" href="#/session/${encodeURIComponent(w.id)}">
-    <div class="row-main">
-      <div class="row-title">${esc(formatDate(w.date))}</div>
-      <div class="row-sub">${plural(w.exercises.length, 'exercise')} · ${plural(sets, 'set')} · ${esc(workoutTitle(w))}</div>
-    </div>
-    <div class="row-side"><span class="volume">${esc(fmtVolume(workoutVolume(w, state.unit)))}</span><span class="date">${esc(relativeDate(w.date))}</span></div>
-  </a>`;
-}
-
-function workoutList(workouts) {
-  return `<div class="list">${workouts.map(workoutRow).join('')}</div>`;
 }
 
 function bodyWeightRow(b, older) {
@@ -493,11 +484,10 @@ async function viewClientProfile(id) {
       ${c.notes ? `<p class="small muted${contact ? '' : ' no-margin'}">Coaching notes</p><p class="pre small no-margin">${esc(c.notes)}</p>` : ''}
     </div>` : ''}
     <a class="btn secondary block" href="#/bodyweight/new">Add body weight</a>
-    ${workouts.length ? repeatButton(workouts[0]) : ''}
     <h2>Recent sessions</h2>
     ${workouts.length
-      ? workoutList(workouts.slice(0, 3)) + (workouts.length > 3 ? `<a class="btn ghost block" href="#/sessions">See all ${workouts.length} sessions</a>` : '')
-      : '<p class="muted">No sessions yet. Tap <strong>Log Session</strong> below to record the first one.</p>'}
+      ? dayList(groupDays(workouts).slice(0, 3)) + '<a class="btn ghost block" href="#/sessions">See all sessions</a>'
+      : '<p class="muted">No sessions yet. Tap <strong>Today</strong> below to log the first sets.</p>'}
     <h2>Body weight</h2>
     ${bodyweights.length
       ? `<div class="list">${bodyweights.slice(0, 3).map((b, i) => bodyWeightRow(b, bodyweights[i + 1])).join('')}</div>` + '<a class="btn ghost block" href="#/progress/body">See all progress</a>'
@@ -552,54 +542,105 @@ async function deleteClient(id) {
 }
 
 // ===================================================================
-// Sessions tab
+// Sessions tab: one row per day (read-only summary)
 // ===================================================================
 
 const draftKey = (clientId, workoutId) => `draft:${clientId}:${workoutId}`;
 
+function dayVolume(day) {
+  return day.sessions.reduce((v, w) => v + workoutVolume(w, state.unit), 0);
+}
+
+function dayRow(day) {
+  const sets = day.exercises.reduce((n, e) => n + e.sets.length, 0);
+  const names = day.exercises.map((e) => e.name);
+  const title = names.slice(0, 2).join(', ') + (names.length > 2 ? ` +${names.length - 2} more` : '');
+  return `<a class="row" href="#/day/${day.date}">
+    <div class="row-main">
+      <div class="row-title">${esc(formatDate(day.date))}</div>
+      <div class="row-sub">${plural(day.exercises.length, 'exercise')} · ${plural(sets, 'set')}${title ? ` · ${esc(title)}` : ''}</div>
+    </div>
+    <div class="row-side"><span class="volume">${esc(fmtVolume(dayVolume(day)))}</span><span class="date">${esc(relativeDate(day.date))}</span></div>
+  </a>`;
+}
+
+function dayList(days) {
+  return `<div class="list">${days.map(dayRow).join('')}</div>`;
+}
+
+// Unsaved sessions from the full session form (e.g. from before the update): never lost silently.
+async function draftNotices(clientId) {
+  const keys = (await db.getAll('meta')).map((m) => m.key).filter((k) => k.startsWith(`draft:${clientId}:`));
+  return keys.map((k) => {
+    const id = k.slice(`draft:${clientId}:`.length);
+    return `<a class="notice" href="#/session/${encodeURIComponent(id)}"><strong>Unsaved session changes.</strong> Tap to open, then save or discard them.</a>`;
+  }).join('');
+}
+
 async function viewSessions() {
   const c = selectedClient();
   if (!c) return noClientView();
-  const workouts = sortRecent(await db.getByClient('workouts', c.id));
-  const draft = await db.getMeta(draftKey(c.id, 'new'), null);
+  const days = groupDays(await db.getByClient('workouts', c.id));
   return `<h1>Sessions</h1>
-    <p class="subtitle">For ${esc(c.name)} · volume in ${state.unit}</p>
-    ${draft ? '<a class="notice" href="#/session/new"><strong>Unsaved session in progress.</strong> Tap to continue.</a>' : ''}
-    ${workouts.length ? repeatButton(workouts[0]) : ''}
-    ${workouts.length
-      ? groupByMonth(workouts).map((g) => `<div class="month-head">${esc(g.label)}</div>${workoutList(g.items)}`).join('')
-      : `<div class="empty"><p>No sessions logged for ${esc(c.name)} yet.</p><p>Tap <strong>Log Session</strong> below to start.</p></div>`}`;
+    <p class="subtitle">For ${esc(c.name)} · one row per day · volume in ${state.unit}</p>
+    ${await draftNotices(c.id)}
+    ${days.length
+      ? groupByMonth(days).map((g) => `<div class="month-head">${esc(g.label)}</div>${dayList(g.items)}`).join('')
+      : `<div class="empty"><p>No sessions logged for ${esc(c.name)} yet.</p><p>Tap <strong>Today</strong> below to start. Sets you log on one day form that day’s session.</p></div>`}
+    <a class="btn ghost block" href="#/session/new">+ Log a past day (full form)</a>`;
 }
 
-function repeatButton(last) {
-  return `<button class="btn secondary block" data-action="repeat-last">
-    Repeat last session <span class="hint">(${esc(formatDateShort(last.date))})</span></button>`;
-}
+// ---------- One day: its exercises (today: also add an exercise or start a workout) ----------
 
-// Opens a new session pre-filled with a copy of the client's most recent one.
-async function repeatLastWorkout() {
+async function viewDay(date) {
   const c = selectedClient();
-  if (!c) return;
-  const last = latestWorkout(await db.getByClient('workouts', c.id));
-  if (!last) { toast('No previous session to repeat'); return; }
-  if (!(await clearDraftFor(c.id, 'a copy of the last session'))) return;
-  pendingRepeat = { clientId: c.id, data: repeatWorkoutData(last, todayStr()) };
-  await go('#/session/new');
+  if (!c) return noClientView();
+  if (!isDateStr(date)) return notFound('day');
+  const today = todayStr();
+  const isToday = date === today;
+  const [sessions, plans] = await Promise.all([db.getByClient('workouts', c.id), isToday ? clientPlans(c.id) : []]);
+  const day = groupDays(sessions.filter((w) => w.date === date))[0];
+  const rows = day ? day.exercises.map((e) => {
+    const vol = e.sets.reduce((v, s) => v + (s.reps != null && s.weight != null ? s.reps * convert(s.weight, s.unit, state.unit) : 0), 0);
+    return `<a class="row" href="#/exercise/${encodeURIComponent(e.name)}">
+      <div class="row-main"><div class="row-title">${esc(e.name)}</div>
+        <div class="row-sub">${plural(e.sets.length, 'set')}</div></div>
+      <div class="row-side"><span class="volume">${esc(fmtVolume(vol))}</span></div>
+      <span class="chev" aria-hidden="true">›</span>
+    </a>`;
+  }).join('') : '';
+  const notes = day ? day.sessions.filter((w) => w.note).map((w) => `<p class="pre small">${esc(w.note)}</p>`).join('') : '';
+  const known = loggedExercises(sessions).map((x) => x.name);
+  const html = `<h1>${isToday ? 'Today' : esc(formatDate(date))}</h1>
+    <p class="subtitle">For ${esc(c.name)}${isToday ? ` · ${esc(formatDate(date))}` : ''}</p>
+    ${await draftNotices(c.id)}
+    ${rows ? `<div class="list">${rows}</div>` : `<p class="muted">${isToday ? 'Nothing logged yet today.' : 'Nothing logged on this day.'}</p>`}
+    ${notes ? `<div class="card"><p class="small muted no-margin">Notes</p>${notes}</div>` : ''}
+    ${isToday ? `
+      ${plans.length ? `<h2>Start a workout</h2><div class="suggestions">${plans.map((p) => `<a class="suggest" href="#/plan/${encodeURIComponent(p.id)}/ex/0">${esc(p.name)}</a>`).join('')}</div>` : ''}
+      <h2>Log an exercise</h2>
+      <input type="search" id="day-search" class="search" placeholder="Search or type a new exercise" autocomplete="off" autocapitalize="words" maxlength="80" aria-label="Exercise">
+      <div id="day-suggestions">${daySuggestionsHtml(known, '')}</div>` : ''}
+    ${day ? `<p class="hint">To change the date or note, or fix many sets at once:
+      ${day.sessions.map((w, i) => `<a href="#/session/${encodeURIComponent(w.id)}">Edit session${day.sessions.length > 1 ? ` ${i + 1}` : ''}</a>`).join(' · ')}</p>` : ''}
+    <a class="btn ghost block" href="#/sessions">All sessions</a>`;
+  return { html, after: () => { dayKnown = known; } };
+}
+
+let dayKnown = [];
+function daySuggestionsHtml(known, query) {
+  const q = exerciseKey(query);
+  const typed = query.trim().replace(/\s+/g, ' ');
+  const matches = known.filter((n) => !q || exerciseKey(n).includes(q)).slice(0, q ? 8 : 12);
+  let html = '';
+  if (typed && !known.some((n) => exerciseKey(n) === q)) html += `<a class="suggest new" href="#/exercise/${encodeURIComponent(typed)}">+ ${esc(typed)}</a>`;
+  html += matches.map((n) => `<a class="suggest" href="#/exercise/${encodeURIComponent(n)}">${esc(n)}</a>`).join('');
+  return html ? `<div class="suggestions">${!q && matches.length ? '<p class="hint">Used before by this client:</p>' : ''}${html}</div>` : '';
 }
 
 // ===================================================================
-// Session logger
+// Session form (full): only for "Edit session", "Log a past day" and older unsaved drafts
 // ===================================================================
-
-// Before opening a pre-filled session: if an unsaved one exists, ask before replacing it.
-async function clearDraftFor(clientId, what) {
-  const key = draftKey(clientId, 'new');
-  if (!(await db.getMeta(key, null))) return true;
-  const ok = await confirmDialog('Replace unsaved session?',
-    `<p>You have an unsaved session in progress. Replace it with ${esc(what)}?</p>`, 'Replace', true);
-  if (ok) await db.delMeta(key);
-  return ok;
-}
 
 const blankSet = () => ({ reps: null, weight: null });
 const blankExercise = () => ({ name: '', sets: [blankSet()] });
@@ -859,7 +900,8 @@ async function saveWorkout() {
     .map((e) => ({
       name: e.name.trim(),
       planned: !!e.planned || e.sets.some((s) => s.hint),
-      sets: e.sets.filter((s) => s.reps != null || s.weight != null).map((s) => ({ reps: s.reps, weight: s.weight })),
+      // (a set logged one at a time keeps the time it was logged)
+      sets: e.sets.filter((s) => s.reps != null || s.weight != null).map((s) => ({ reps: s.reps, weight: s.weight, ...(s.at != null ? { at: s.at } : {}) })),
     }))
     .filter((e) => e.sets.length || (e.name && !e.planned))
     .map(({ name, sets }) => ({ name, sets }));
@@ -885,7 +927,7 @@ async function saveWorkout() {
   await db.delMeta(L.key);
   logger = null;
   toast('Session saved');
-  await go('#/sessions');
+  await go(`#/day/${workout.date}`);
   await afterChange(`${isNew ? 'Session logged' : 'Session edited'}: ${clientName(L.clientId)}`, L.clientId);
 }
 
@@ -913,9 +955,12 @@ function clientName(id) {
 // Runs after every saved change to a client, session, workout or body weight, and after any restore:
 //  1. saves an automatic snapshot inside the app (the newest 10 are kept),
 //  2. counts the change, and every 10 changes asks for an external backup.
-async function afterChange(reason, clientId = null) {
+//  Sets logged for one client on one day count as ONE change (`coalesceKey`): their snapshot is
+//  updated in place, so a workout doesn't push older snapshots out or prompt every 10 sets.
+async function afterChange(reason, clientId = null, coalesceKey = null) {
   try {
-    await takeAutoSnapshot(reason, clientId);
+    const r = await takeAutoSnapshot(reason, clientId, coalesceKey);
+    if (r?.coalesced) return; // same day's logging: already counted
   } catch (err) {
     console.error('Snapshot not saved', err);
     toast('Saved, but the automatic snapshot failed');
@@ -939,7 +984,7 @@ async function cancelWorkout() {
   L.saved = true; // stops the draft being saved again
   await db.delMeta(L.key);
   logger = null;
-  await go(L.existing ? '#/sessions' : `#/client/${encodeURIComponent(L.clientId)}`);
+  await go(L.existing ? `#/day/${L.existing.date}` : '#/sessions');
 }
 
 async function discardDraft() {
@@ -1126,7 +1171,7 @@ async function viewProgress(tab) {
   // Exercises: every exercise this client has logged; tap one for its history.
   const list = loggedExercises(allWorkouts);
   return head + (list.length ? exerciseListHtml(list)
-    : `<div class="empty"><p>No exercises logged for ${esc(c.name)} yet.</p><p>Tap <strong>Log Session</strong> below to start.</p></div>`);
+    : `<div class="empty"><p>No exercises logged for ${esc(c.name)} yet.</p><p>Tap <strong>Today</strong> below to start.</p></div>`);
 }
 
 // ===================================================================
@@ -1206,11 +1251,15 @@ async function viewPlan(id) {
   if (!c) return notFound('client');
   if (state.selectedId !== c.id) await selectClient(c.id);
   const sessions = await db.getByClient('workouts', c.id);
-  const rows = plan.exercises.map((name) => {
+  const today = todayStr();
+  const rows = plan.exercises.map((name, i) => {
+    const todaySets = exerciseSets(sessions, name, today).length;
     const last = lastDone(sessions, name);
-    return `<a class="row" href="#/exercise/${encodeURIComponent(name)}">
+    const side = todaySets ? `<span class="date done">Today · ${plural(todaySets, 'set')}</span>`
+      : `<span class="date${last ? '' : ' never'}">${last ? esc(relativeDate(last)) : 'Never'}</span>`;
+    return `<a class="row" href="#/plan/${encodeURIComponent(plan.id)}/ex/${i}">
       <div class="row-main"><div class="row-title">${esc(name)}</div></div>
-      <div class="row-side"><span class="date${last ? '' : ' never'}">${last ? esc(relativeDate(last)) : 'Never'}</span></div>
+      <div class="row-side">${side}</div>
       <span class="chev" aria-hidden="true">›</span>
     </a>`;
   }).join('');
@@ -1218,22 +1267,11 @@ async function viewPlan(id) {
       <a class="btn small secondary" href="#/plan/${encodeURIComponent(plan.id)}/edit">Edit</a></div>
     <p class="subtitle">For ${esc(c.name)} · ${plural(plan.exercises.length, 'exercise')}</p>
     ${plan.exercises.length
-      ? `<button class="btn primary block" data-action="start-plan" data-id="${esc(plan.id)}">Start this workout</button>
+      ? `<a class="btn primary block" href="#/plan/${encodeURIComponent(plan.id)}/ex/0">Start this workout</a>
          <div class="list">${rows}</div>`
       : `<p class="muted">This workout has no exercises yet.</p>
          <a class="btn primary block" href="#/plan/${encodeURIComponent(plan.id)}/edit">Add exercises</a>`}
     <a class="btn ghost block" href="#/workouts">All workouts</a>`;
-}
-
-// "Start this workout": opens Log Session filled with this workout's exercises and last time's sets.
-async function startPlan(id) {
-  const plan = await db.get('plans', id);
-  if (!plan) { toast('That workout no longer exists'); return; }
-  if (!(await clearDraftFor(plan.clientId, `the workout “${plan.name}”`))) return;
-  if (state.selectedId !== plan.clientId) await selectClient(plan.clientId);
-  const sessions = await db.getByClient('workouts', plan.clientId);
-  pendingRepeat = { clientId: plan.clientId, data: startFromPlan(plan, sessions, todayStr(), state.unit) };
-  await go('#/session/new');
 }
 
 // ---------- Create / edit a workout ----------
@@ -1401,7 +1439,7 @@ async function viewAllExercises() {
     <a class="btn ghost block" href="#/workouts">Back to workouts</a>`;
 }
 
-// ---------- Exercise history ----------
+// ---------- Compared to previous (shared) ----------
 
 // "▲ +2 (+20%)": green up = better, red down = worse, grey = no change.
 function changeHtml(ch, fmt) {
@@ -1433,135 +1471,266 @@ function compareCardHtml(cmp) {
   </div>`;
 }
 
-function historySetHtml(s, j, unit) {
-  const w = s.weight == null ? null : convert(s.weight, unit, state.unit);
-  return `<div class="hset">
-    <span class="hset-num">${j + 1}</span>
-    <span class="hset-reps">${s.reps == null ? '—' : s.reps}<small>reps</small></span>
-    <span class="hset-weight">${w == null ? '—' : esc(fmtNum(w, 2))}<small>${w == null ? '' : state.unit}</small></span>
-  </div>`;
+
+// ---------- Exercise screen: one exercise at a time ----------
+//
+// Shows one exercise for the selected client: today's sets, "Compared to previous", then
+// earlier days. The floating + adds a set straight away (no session-level Save): all of a
+// client's sets on one day form that day's session, created automatically.
+
+// "14:32"
+function clockTime(ts) {
+  return new Date(ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
-async function viewExerciseHistory(rawName) {
+function setRowHtml(it, n, rest, name) {
+  const w = it.set.weight == null ? null : convert(it.set.weight, it.unit, state.unit);
+  const meta = [it.set.at != null ? clockTime(it.set.at) : '', rest != null ? `rest ${fmtRest(rest)}` : ''].filter(Boolean).join(' · ');
+  return `<button class="hset" data-action="edit-set" data-session="${esc(it.sessionId)}" data-ex="${it.ex}" data-set="${it.idx}" data-name="${esc(name)}"
+      aria-label="Set ${n}: ${it.set.reps ?? 'no'} reps${w == null ? '' : `, ${esc(fmtNum(w, 2))} ${state.unit}`}. Tap to edit or delete.">
+    <span class="hset-num">${n}</span>
+    <span class="hset-reps">${it.set.reps == null ? '—' : it.set.reps}<small>reps</small></span>
+    <span class="hset-weight">${w == null ? '—' : esc(fmtNum(w, 2))}<small>${w == null ? '' : state.unit}</small></span>
+    ${meta ? `<span class="hset-meta">${esc(meta)}</span>` : ''}
+  </button>`;
+}
+
+function setListHtml(items, name) {
+  const rests = restGaps(items);
+  return items.map((it, i) => setRowHtml(it, i + 1, rests[i], name)).join('');
+}
+
+// The exercise's real spelling (the most recent one used), or the name as given.
+function exerciseDisplayName(sessions, rawName) {
+  const items = exerciseSets(sessions, rawName);
+  if (!items.length) return rawName.trim().replace(/\s+/g, ' ');
+  const last = items[items.length - 1];
+  return sessions.find((w) => w.id === last.sessionId).exercises[last.ex].name.trim();
+}
+
+async function viewExercise(rawName, ctx = null) {
   const c = selectedClient();
   if (!c) return noClientView();
   const sessions = await db.getByClient('workouts', c.id);
-  const history = exerciseHistory(sessions, rawName);
-  const name = history.length
-    ? (sessions.find((w) => w.id === history[0].sessionId)?.exercises.find((e) => exerciseKey(e.name) === exerciseKey(rawName))?.name.trim() || rawName)
-    : rawName.trim();
+  const name = exerciseDisplayName(sessions, rawName);
   if (!name) return notFound('exercise');
+  const today = todayStr();
+  const todayItems = exerciseSets(sessions, name, today);
+  const history = exerciseHistory(sessions, name);
   const cmp = compareLatest(history, state.unit);
-  const last = history.find((h) => h.sets.length)?.sets.slice(-1)[0];
-  const lastWeight = last?.weight == null ? null : convert(last.weight, history.find((h) => h.sets.length).unit, state.unit);
+  const earlierDates = [...new Set(history.filter((h) => h.date < today).map((h) => h.date))];
 
-  // Group by date (two sessions on one day appear under one date).
-  const groups = [];
-  for (const h of history) {
-    let g = groups[groups.length - 1];
-    if (!g || g.date !== h.date) { g = { date: h.date, items: [] }; groups.push(g); }
-    g.items.push(h);
-  }
-  const historyHtml = groups.map((g) => `<div class="hday">
-      <div class="hday-head"><span>${esc(formatDate(g.date))}</span><span class="date">${esc(relativeDate(g.date))}</span></div>
-      ${g.items.map((h) => `<a class="card hcard" href="#/session/${encodeURIComponent(h.sessionId)}" aria-label="Open the session from ${esc(formatDate(h.date))}">
-        ${h.sets.length ? h.sets.map((s, j) => historySetHtml(s, j, h.unit)).join('') : '<p class="muted small no-margin">No sets recorded</p>'}
-      </a>`).join('')}
-    </div>`).join('');
+  const nav = ctx ? (() => {
+    const base = `#/plan/${encodeURIComponent(ctx.plan.id)}/ex/`;
+    const last = ctx.index >= ctx.plan.exercises.length - 1;
+    return `<div class="ex-nav">
+      ${ctx.index > 0 ? `<a class="btn secondary" href="${base}${ctx.index - 1}">‹ Previous</a>` : '<span></span>'}
+      ${last ? `<a class="btn secondary" href="#/day/${today}">Finish ›</a>` : `<a class="btn secondary" href="${base}${ctx.index + 1}">Next exercise ›</a>`}
+    </div>`;
+  })() : '';
 
-  return `<div class="page-head"><h1>${esc(name)}</h1>
-      <button class="round-add" data-action="quick-set-open" aria-label="Log a set of ${esc(name)} for today" aria-expanded="false" aria-controls="quick-set">+</button></div>
-    <p class="subtitle">For ${esc(c.name)} · weights in ${state.unit}</p>
-    <form id="quick-set" class="card quick-set" data-form="quick-set" data-name="${esc(name)}" hidden novalidate>
-      <div class="quick-head">Log a set for today</div>
-      <div class="quick-grid">
-        <label class="field"><span>Reps</span>
-          <input type="text" inputmode="numeric" name="reps" id="qs-reps" value="" placeholder="${last?.reps ?? ''}" autocomplete="off"></label>
-        <label class="field"><span>Weight (${state.unit}) <span class="hint">optional</span></span>
-          <input type="text" inputmode="decimal" name="weight" id="qs-weight" value="" placeholder="${lastWeight == null ? '' : esc(String(Math.round(lastWeight * 100) / 100))}" autocomplete="off"></label>
-      </div>
-      ${last ? `<button type="button" class="same-btn" data-action="quick-set-same" data-reps="${last.reps ?? ''}" data-weight="${lastWeight == null ? '' : Math.round(lastWeight * 100) / 100}">↺ Same as last time</button>` : ''}
-      <div class="field-error" id="qs-error" aria-live="polite"></div>
-      <p class="hint no-margin">Added to today’s session (a new session is started if there isn’t one today).</p>
-      <div class="btn-row"><button type="button" class="btn ghost" data-action="quick-set-close">Cancel</button>
-        <button type="submit" class="btn primary">Add set</button></div>
-    </form>
-    ${cmp ? compareCardHtml(cmp) : `<p class="muted small">${history.length ? 'Log this exercise in another session to see a comparison.' : `${esc(c.name)} hasn’t logged this exercise yet.`}</p>`}
-    ${historyHtml}`;
+  const html = `<h1>${esc(name)}</h1>
+    <p class="subtitle">${ctx ? `${esc(ctx.plan.name)} · ${ctx.index + 1} of ${ctx.plan.exercises.length} · ` : ''}For ${esc(c.name)} · weights in ${state.unit}</p>
+    ${nav}
+    <section class="card today-block">
+      <div class="today-head"><span>Today</span><span class="muted small">${plural(todayItems.length, 'set')}</span></div>
+      ${todayItems.length ? setListHtml(todayItems, name) : '<p class="muted small no-margin">No sets yet today. Tap <strong>+</strong> to log one.</p>'}
+    </section>
+    ${cmp ? compareCardHtml(cmp) : ''}
+    ${earlierDates.map((date) => `<div class="hday">
+        <div class="hday-head"><span>${esc(formatDate(date))}</span><span class="date">${esc(relativeDate(date))}</span></div>
+        <div class="card hcard">${setListHtml(exerciseSets(sessions, name, date), name) || '<p class="muted small no-margin">No sets recorded</p>'}</div>
+      </div>`).join('')}
+    ${!todayItems.length && !earlierDates.length ? `<p class="muted small">${esc(c.name)} hasn’t logged this exercise yet.</p>` : ''}
+    ${nav}`;
+  return { html, after: () => showFab(name) };
 }
 
-function toggleQuickSet(open) {
-  const form = document.getElementById('quick-set');
-  if (!form) return;
-  form.hidden = !open;
-  main.querySelector('[data-action="quick-set-open"]')?.setAttribute('aria-expanded', String(open));
-  if (open) { form.querySelector('#qs-reps').focus(); form.querySelector('#qs-error').textContent = ''; }
+async function viewPlanExercise(id, index) {
+  const plan = await db.get('plans', id);
+  if (!plan) return notFound('workout');
+  if (!state.clients.some((x) => x.id === plan.clientId)) return notFound('client');
+  if (state.selectedId !== plan.clientId) await selectClient(plan.clientId);
+  if (!plan.exercises.length) return `<h1>${esc(plan.name)}</h1><p class="muted">This workout has no exercises yet.</p>
+    <a class="btn primary block" href="#/plan/${encodeURIComponent(plan.id)}/edit">Add exercises</a>`;
+  const i = Math.min(Math.max(0, Number.isInteger(index) ? index : 0), plan.exercises.length - 1);
+  return viewExercise(plan.exercises[i], { plan, index: i });
 }
 
-// "+" on Exercise history: add one set to today's session for this client.
-async function saveQuickSet(form) {
+// The big green + (only on the exercise screen).
+function showFab(name) {
+  fabEl.hidden = false;
+  document.body.classList.add('has-fab');
+  fabEl.dataset.name = name;
+  fabEl.setAttribute('aria-label', `Log a set of ${name}`);
+}
+
+// ---------- The set sheet: add a set, or edit / delete one ----------
+
+// mode 'add': empty boxes with last set as grey hints. mode 'edit': the set's numbers.
+// `prev` (last set before this one, in the sheet's unit) is used for the typo check.
+async function openSetSheet({ mode, name, sessionId = null, ex = null, idx = null, values = null }) {
   const c = selectedClient();
   if (!c) return;
-  const err = form.querySelector('#qs-error');
+  const sessions = await db.getByClient('workouts', c.id);
+  let unit = state.unit;
+  let current = null;
+  if (mode === 'edit') {
+    const w = sessions.find((x) => x.id === sessionId);
+    current = w?.exercises[ex]?.sets[idx];
+    if (!current || exerciseKey(w.exercises[ex].name) !== exerciseKey(name)) { toast('That set no longer exists'); await render(); return; }
+    unit = w.unit; // edit in the unit it was saved in, so nothing is converted by accident
+  }
+  const p = previousSet(sessions, name, mode === 'edit' ? { sessionId, ex, idx } : null);
+  const prev = p ? { reps: p.set.reps, weight: p.set.weight == null ? null : Math.round(convert(p.set.weight, p.unit, unit) * 100) / 100 } : null;
+  const v = values || (current ? { reps: numText(current.reps), weight: numText(current.weight) } : { reps: '', weight: '' });
+  closeOverlay();
+  overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
+    <form class="sheet set-sheet" role="dialog" aria-modal="true" aria-label="${mode === 'add' ? 'Log a set' : 'Edit set'}" data-form="set-sheet" novalidate
+      data-mode="${mode}" data-name="${esc(name)}" data-unit="${unit}" data-session="${esc(sessionId || '')}" data-ex="${ex ?? ''}" data-set="${idx ?? ''}"
+      data-prev-reps="${prev?.reps ?? ''}" data-prev-weight="${prev?.weight ?? ''}">
+      <div class="row-between"><h2 class="no-margin">${mode === 'add' ? esc(name) : `Edit set · ${esc(name)}`}</h2>
+        <button type="button" class="btn ghost small" data-action="close-overlay">Cancel</button></div>
+      <div class="quick-grid">
+        <label class="field"><span>Reps</span>
+          <input type="text" inputmode="numeric" name="reps" id="ss-reps" value="${esc(v.reps)}" placeholder="${mode === 'add' ? esc(numText(prev?.reps)) : ''}" autocomplete="off"></label>
+        <label class="field"><span>Weight (${unit}) <span class="hint">optional</span></span>
+          <input type="text" inputmode="decimal" name="weight" id="ss-weight" value="${esc(v.weight)}" placeholder="${mode === 'add' ? esc(numText(prev?.weight)) : ''}" autocomplete="off"></label>
+      </div>
+      ${mode === 'add' && prev ? '<button type="button" class="same-btn" data-action="sheet-same">↺ Same as last time</button>' : ''}
+      <div class="field-error" id="ss-error" aria-live="polite"></div>
+      <button type="submit" class="btn primary block">${mode === 'add' ? 'Save set' : 'Save changes'}</button>
+      ${mode === 'edit' ? '<button type="button" class="btn danger-outline block" data-action="delete-set">Delete set</button>' : ''}
+    </form>`;
+  document.body.classList.add('no-scroll');
+  const first = overlayRoot.querySelector(mode === 'add' ? '#ss-reps' : '#ss-reps');
+  if (first) first.focus();
+}
+
+function sheetSame(form) {
+  form.elements.reps.value = form.dataset.prevReps;
+  form.elements.weight.value = form.dataset.prevWeight;
+}
+
+// Reads and checks the two boxes. Returns { reps, weight } or null (message shown).
+function readSheet(form) {
+  const err = form.querySelector('#ss-error');
   const reps = parseNumberInput(form.elements.reps.value, { whole: true });
   const weight = parseNumberInput(form.elements.weight.value, { whole: false });
   const problems = [];
   if (!reps.ok) problems.push(`Reps: ${reps.error}`);
-  else if (reps.value == null) problems.push('Reps: enter the number of reps');
   if (!weight.ok) problems.push(`Weight: ${weight.error}`);
+  if (reps.ok && weight.ok && reps.value == null && weight.value == null) problems.push('Enter the reps (and weight, if any)');
   const mark = (el, bad) => (bad ? el.setAttribute('aria-invalid', 'true') : el.removeAttribute('aria-invalid'));
-  mark(form.elements.reps, !reps.ok || reps.value == null);
+  mark(form.elements.reps, !reps.ok || (reps.value == null && weight.value == null));
   mark(form.elements.weight, !weight.ok);
-  if (problems.length) { err.textContent = problems.join(' · '); return; }
-  const name = form.dataset.name;
-  // Typo check against the last set logged for this exercise (the grey hint).
-  const same = form.querySelector('[data-action="quick-set-same"]');
-  if (same) {
-    const odd = [];
-    const prev = { reps: same.dataset.reps === '' ? null : Number(same.dataset.reps), weight: same.dataset.weight === '' ? null : Number(same.dataset.weight) };
-    for (const [field, value] of [['reps', reps.value], ['weight', weight.value]]) {
-      const p = prev[field];
-      if (value == null || p == null || value <= 0 || p <= 0) continue;
-      if (value > p * 3) odd.push({ exercise: name, set: 0, field, value, previous: p, direction: 'higher' });
-      else if (value * 3 < p) odd.push({ exercise: name, set: 0, field, value, previous: p, direction: 'lower' });
-    }
-    if (odd.length && !(await confirmUnusual(odd, state.unit, true))) return;
+  if (problems.length) { err.textContent = problems.join(' · '); return null; }
+  return { reps: reps.value, weight: weight.value };
+}
+
+// Typo check: much higher or lower than the set before? Returns true to go ahead.
+async function confirmNotTypo(form, value) {
+  const prev = {
+    reps: form.dataset.prevReps === '' ? null : Number(form.dataset.prevReps),
+    weight: form.dataset.prevWeight === '' ? null : Number(form.dataset.prevWeight),
+  };
+  const odd = [];
+  for (const field of ['reps', 'weight']) {
+    const v = value[field];
+    const p = prev[field];
+    if (v == null || p == null || v <= 0 || p <= 0) continue;
+    if (v > p * UNUSUAL_FACTOR) odd.push({ exercise: form.dataset.name, set: 0, field, value: v, previous: p, direction: 'higher' });
+    else if (v * UNUSUAL_FACTOR < p) odd.push({ exercise: form.dataset.name, set: 0, field, value: v, previous: p, direction: 'lower' });
   }
-  const sessions = await db.getByClient('workouts', c.id);
+  return !odd.length || confirmUnusual(odd, form.dataset.unit, true);
+}
+
+async function saveSetSheet(form) {
+  const c = selectedClient();
+  if (!c) return;
+  const value = readSheet(form);
+  if (!value) return;
+  const { mode, name } = form.dataset;
+  const reopen = { mode, name, sessionId: form.dataset.session || null, ex: form.dataset.ex === '' ? null : Number(form.dataset.ex),
+    idx: form.dataset.set === '' ? null : Number(form.dataset.set), values: { reps: form.elements.reps.value, weight: form.elements.weight.value } };
+  if (!(await confirmNotTypo(form, value))) { await openSetSheet(reopen); return; } // "Go back": keep what was typed
+  if (mode === 'add') await logNewSet(c, name, value);
+  else await editSet(c, reopen, value);
+}
+
+// Saves a new set at once, in today's session for this client (created if needed),
+// with the time it was logged. Then starts the rest timer.
+async function logNewSet(c, name, value) {
+  const now = Date.now();
   const today = todayStr();
-  const set = { reps: reps.value, weight: weight.value };
-  // No saved session today, but a new session for today is being logged (unsaved)?
-  // Then the set belongs to that session: add it there, so saving it later includes the set.
-  const newKey = draftKey(c.id, 'new');
-  const newDraft = await db.getMeta(newKey, null);
-  if (newDraft && newDraft.date === today && !sessions.some((w) => w.date === today)) {
-    const merged = addSetToToday([{ ...newDraft, id: 'new', clientId: c.id, date: today }], {
-      clientId: c.id, name, set, unit: state.unit, today, newId, now: Date.now(),
-    });
-    await db.setMeta(newKey, { ...newDraft, exercises: merged.exercises });
-    await render();
-    await alertDialog('Added to the session in progress',
-      '<p>You have an unsaved session for today, so the set was added to it. <strong>Open it from the Sessions tab and tap Save</strong> to keep it.</p>');
-    return;
-  }
-  const session = addSetToToday(sessions, {
-    clientId: c.id, name, set, unit: state.unit, today, newId, now: Date.now(),
-  });
-  // If that session has unsaved edits (a draft), add the set there too, so saving the
-  // draft later can't drop it. Both are written together (all or nothing).
+  const sessions = await db.getByClient('workouts', c.id);
+  const set = { ...value, at: now };
+  const session = addSetToToday(sessions, { clientId: c.id, name, set, unit: state.unit, today, newId, now });
+  // If that session has unsaved edits in the full session form (a draft), add the set there too,
+  // so saving the draft later can't drop it. Both are written together.
   const key = draftKey(c.id, session.id);
   const draft = await db.getMeta(key, null);
   const meta = [];
   if (draft) {
-    const merged = addSetToToday([{ ...draft, id: session.id, clientId: c.id, date: today }], {
-      clientId: c.id, name, set, unit: state.unit, today, newId, now: Date.now(),
-    });
+    const merged = addSetToToday([{ ...draft, id: session.id, clientId: c.id, date: today }], { clientId: c.id, name, set, unit: state.unit, today, newId, now });
     meta.push({ key, value: { ...draft, exercises: merged.exercises } });
   }
   await db.putWithMeta('workouts', session, meta);
-  toast('Set added to today’s session');
+  closeOverlay();
+  unlockSound();
+  await startRestTimer(name, c.id);
   await render();
-  await afterChange(`Set added: ${name} · ${c.name}`, c.id);
+  toast('Set saved');
+  await afterChange(`Sets logged: ${c.name} · ${formatDateShort(today)}`, c.id, `sets:${c.id}:${today}`);
+}
+
+// Finds the set again (it may have changed since the sheet opened) and checks that the
+// session has no unsaved edits in the full session form, which would overwrite this change.
+async function findSetForChange(c, ref) {
+  const w = await db.get('workouts', ref.sessionId);
+  const e = w?.exercises[ref.ex];
+  if (!w || w.clientId !== c.id || !e || exerciseKey(e.name) !== exerciseKey(ref.name) || !e.sets[ref.idx]) {
+    closeOverlay(); toast('That set no longer exists'); await render(); return null;
+  }
+  if (await db.getMeta(draftKey(c.id, w.id), null)) {
+    closeOverlay();
+    await alertDialog('Unsaved session edits', `<p>This day’s session has unsaved changes in <strong>Edit session</strong>. Open it from the Sessions tab and save or discard them first.</p>`);
+    return null;
+  }
+  return w;
+}
+
+async function editSet(c, ref, value) {
+  const w = await findSetForChange(c, ref);
+  if (!w) return;
+  const set = w.exercises[ref.ex].sets[ref.idx];
+  w.exercises[ref.ex].sets[ref.idx] = { ...set, reps: value.reps, weight: value.weight }; // keeps its time
+  w.updatedAt = Date.now();
+  await db.put('workouts', w);
+  closeOverlay();
+  await render();
+  toast('Set updated');
+  await afterChange(`Sets logged: ${c.name} · ${formatDateShort(w.date)}`, c.id, `sets:${c.id}:${w.date}`);
+}
+
+async function deleteSet(form) {
+  const c = selectedClient();
+  if (!c) return;
+  const ref = { name: form.dataset.name, sessionId: form.dataset.session, ex: Number(form.dataset.ex), idx: Number(form.dataset.set) };
+  if (!(await confirmDialog('Delete this set?', `<p>This set of <strong>${esc(ref.name)}</strong> will be deleted.</p>
+    <p class="small muted">If you change your mind, use Settings → Restore a snapshot.</p>`, 'Delete', true))) return;
+  const w = await findSetForChange(c, ref);
+  if (!w) return;
+  w.exercises[ref.ex].sets.splice(ref.idx, 1);
+  if (!w.exercises[ref.ex].sets.length) w.exercises.splice(ref.ex, 1);
+  w.updatedAt = Date.now();
+  // A day with no sets left (and no note) has no session any more.
+  if (!w.exercises.length && !w.note) await db.del('workouts', w.id);
+  else await db.put('workouts', w);
+  closeOverlay();
+  await render();
+  toast('Set deleted');
+  await afterChange(`Sets logged: ${c.name} · ${formatDateShort(w.date)}`, c.id, `sets:${c.id}:${w.date}`);
 }
 
 // ===================================================================
@@ -1794,6 +1963,157 @@ async function undoImport() {
 }
 
 // ===================================================================
+// Rest timer (pill above the bottom bar, on every screen)
+// ===================================================================
+//
+// Saved in meta as timestamps (see timer.js), so it survives the phone locking, the app being
+// in the background, or a reload. It only beeps if the app is open when it reaches 0:
+// iPhone doesn't let a web app alert you while it is closed or the screen is locked.
+
+let rest = null;            // { startedAt, endsAt, duration, exercise, clientId, done? }
+let restDurations = {};     // last chosen length per exercise: { "bench press": 120 }
+let restTick = null;
+let restHideTimer = null;
+let restMoreOpen = false;
+const RING = 2 * Math.PI * 16; // ring circumference (radius 16)
+
+async function loadRestTimer() {
+  restDurations = (await db.getMeta('restDurations', null)) || {};
+  rest = await db.getMeta('restTimer', null);
+  if (rest && Date.now() - rest.endsAt > 60 * 1000) { rest = null; await db.delMeta('restTimer'); } // long finished
+  drawRestPill();
+}
+
+function saveRest() {
+  (rest ? db.setMeta('restTimer', rest) : db.delMeta('restTimer')).catch((err) => console.error('Timer not saved', err));
+}
+
+function rememberRestLength() {
+  if (!rest) return;
+  restDurations = { ...restDurations, [exerciseKey(rest.exercise)]: rest.duration };
+  db.setMeta('restDurations', restDurations).catch((err) => console.error(err));
+}
+
+async function startRestTimer(exercise, clientId) {
+  const duration = restDurations[exerciseKey(exercise)] || REST_DEFAULT;
+  rest = startRest({ now: Date.now(), duration, exercise, clientId });
+  restMoreOpen = false;
+  clearTimeout(restHideTimer);
+  saveRest();
+  drawRestPill();
+}
+
+function stopRestTimer() {
+  rest = null;
+  restMoreOpen = false;
+  clearTimeout(restHideTimer);
+  saveRest();
+  drawRestPill();
+}
+
+function adjustRestTimer(seconds) {
+  if (!rest || rest.done) return;
+  rest = adjustRest(rest, seconds, Date.now());
+  rememberRestLength();
+  saveRest();
+  updateRestPill();
+}
+
+function chooseRestLength(seconds) {
+  if (!rest) return;
+  rest = { ...setRestLength(rest, seconds), done: false };
+  if (rest.endsAt < Date.now()) rest.endsAt = Date.now(); // that long has already passed: ends now
+  rememberRestLength();
+  saveRest();
+  drawRestPill();
+}
+
+// Builds the pill. Called when the timer starts, stops or changes shape.
+function drawRestPill() {
+  clearInterval(restTick);
+  restTick = null;
+  if (!rest) { restPillEl.hidden = true; restPillEl.innerHTML = ''; document.body.classList.remove('has-rest'); return; }
+  restPillEl.hidden = false;
+  document.body.classList.add('has-rest');
+  restPillEl.innerHTML = `
+    ${restMoreOpen ? `<div class="rest-more">
+      <div class="rest-choices">${REST_CHOICES.map((s) => `<button data-action="rest-length" data-s="${s}" class="${rest.duration === s ? 'on' : ''}">${s < 120 ? `${s}s` : `${s / 60} min`}</button>`).join('')}</div>
+      <p class="rest-note">Rest for ${esc(rest.exercise)} is remembered. iPhone can’t alert you while the app is closed or the screen is locked; the timer still keeps time.</p>
+    </div>` : ''}
+    <div class="rest-main">
+      <button class="rest-ring" data-action="rest-more" aria-expanded="${restMoreOpen}" aria-label="Rest timer options">
+        <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16" class="ring-bg"/><circle cx="20" cy="20" r="16" class="ring-fg" stroke-dasharray="${RING}"/></svg>
+        <span class="rest-time" role="timer" aria-live="off"></span>
+      </button>
+      <span class="rest-label"></span>
+      <button class="rest-btn" data-action="rest-adjust" data-d="-15" aria-label="15 seconds less">−15</button>
+      <button class="rest-btn" data-action="rest-adjust" data-d="15" aria-label="15 seconds more">+15</button>
+      <button class="rest-btn skip" data-action="rest-skip">${rest.done ? 'Close' : 'Skip'}</button>
+    </div>`;
+  updateRestPill();
+  if (!rest.done) restTick = setInterval(updateRestPill, 250);
+}
+
+// Every 250 ms: work out the time left from the clock (never by counting ticks).
+function updateRestPill() {
+  if (!rest) return;
+  const now = Date.now();
+  const left = remainingMs(rest, now);
+  const timeEl = restPillEl.querySelector('.rest-time');
+  const ring = restPillEl.querySelector('.ring-fg');
+  const label = restPillEl.querySelector('.rest-label');
+  if (!timeEl) return;
+  timeEl.textContent = rest.done ? '0:00' : fmtCountdown(left);
+  ring.style.strokeDashoffset = String(RING * (1 - fractionLeft(rest, now)));
+  label.textContent = rest.done ? 'Rest over' : `Rest · ${rest.exercise}`;
+  if (!rest.done && left === 0) finishRest(now);
+}
+
+function finishRest(now) {
+  // Beep and flash only if the app is open right as it ends (not when coming back later).
+  const live = document.visibilityState === 'visible' && now - rest.endsAt < 2000;
+  rest = { ...rest, done: true };
+  saveRest();
+  drawRestPill();
+  if (live) {
+    playBeep();
+    restPillEl.classList.remove('flash');
+    void restPillEl.offsetWidth; // restart the animation
+    restPillEl.classList.add('flash');
+  }
+  restHideTimer = setTimeout(stopRestTimer, 8000);
+}
+
+// Sound: iPhone only allows it after a tap, so the sound is "unlocked" when a set is saved.
+let audioCtx = null;
+function unlockSound() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch { /* no sound on this device */ }
+}
+
+function playBeep() {
+  window.restBeeps = (window.restBeeps || 0) + 1; // lets the automated test see a beep happened
+  if (!audioCtx) return;
+  try {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t = audioCtx.currentTime;
+    for (const off of [0, 0.22, 0.44]) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, t + off);
+      gain.gain.exponentialRampToValueAtTime(0.35, t + off + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + off + 0.16);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t + off);
+      osc.stop(t + off + 0.18);
+    }
+  } catch { /* ignore */ }
+}
+
+// ===================================================================
 // Client switcher, dialogs and messages
 // ===================================================================
 
@@ -1844,7 +2164,7 @@ async function switchClient(id) {
   const [page, sub] = routeParts();
   if (page === 'client' && sub !== 'new') await go(`#/client/${encodeURIComponent(id)}`);
   else if ((page === 'session' || page === 'workout') && sub !== 'new') await go('#/sessions');
-  else if (page === 'plan' || page === 'exercise') await go('#/workouts');
+  else if (page === 'plan') await go('#/workouts');
   else if (page === 'bodyweight' && sub !== 'new') await go('#/progress/body');
   else if (page === 'progress' && sub === 'exercises') await go('#/progress/exercises');
   else await render();
@@ -1928,7 +2248,6 @@ const actions = {
     group.querySelectorAll('[data-action="pick-unit"]').forEach((b) => b.classList.toggle('on', b === el));
   },
   'delete-bodyweight': (el) => deleteBodyWeight(el.dataset.id),
-  'repeat-last': () => repeatLastWorkout(),
   'log-workout': () => logWorkout(),
   'week-prev': () => { state.weekOffset -= 1; return render(); },
   'week-next': () => { state.weekOffset = Math.min(0, state.weekOffset + 1); return render(); },
@@ -1950,7 +2269,6 @@ const actions = {
     if (!state.reorderPlans) await recordReorder();
   },
   'plan-move': (el) => movePlan(el.dataset.id, Number(el.dataset.d)),
-  'start-plan': (el) => startPlan(el.dataset.id),
   'plan-ex-add': (el) => planAddExercise(el.dataset.name),
   'plan-ex-move': (el) => planMoveExercise(Number(el.dataset.i), Number(el.dataset.d)),
   'plan-ex-remove': (el) => planRemoveExercise(Number(el.dataset.i)),
@@ -1958,19 +2276,21 @@ const actions = {
   'plan-cancel': () => cancelPlanEdit(),
   'plan-delete': () => deletePlan(),
   // Exercise history
-  'quick-set-open': () => toggleQuickSet(document.getElementById('quick-set')?.hidden ?? false),
-  'quick-set-close': () => toggleQuickSet(false),
-  'quick-set-same': (el) => {
-    const form = el.closest('form');
-    form.elements.reps.value = el.dataset.reps;
-    form.elements.weight.value = el.dataset.weight;
-  },
+  'add-set-open': (el) => openSetSheet({ mode: 'add', name: el.dataset.name }),
+  'edit-set': (el) => openSetSheet({ mode: 'edit', name: el.dataset.name, sessionId: el.dataset.session, ex: Number(el.dataset.ex), idx: Number(el.dataset.set) }),
+  'sheet-same': (el) => sheetSame(el.closest('form')),
+  'delete-set': (el) => deleteSet(el.closest('form')),
+  // Rest timer
+  'rest-adjust': (el) => adjustRestTimer(Number(el.dataset.d)),
+  'rest-skip': () => stopRestTimer(),
+  'rest-more': () => { restMoreOpen = !restMoreOpen; drawRestPill(); },
+  'rest-length': (el) => chooseRestLength(Number(el.dataset.s)),
 };
 
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
-const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'repeat-last', 'log-workout', 'download-backup', 'restore-snapshot',
-  'plan-move', 'start-plan', 'plan-save', 'plan-delete', 'plan-cancel']);
+const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
+  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel']);
 
 async function onClick(e) {
   const el = e.target.closest('[data-action]');
@@ -2003,6 +2323,8 @@ function onInput(e) {
   } else if (el.id === 'plan-search' && planEdit) {
     planEdit.query = el.value;
     document.getElementById('plan-suggestions').innerHTML = planSuggestionsHtml(planEdit);
+  } else if (el.id === 'day-search') {
+    document.getElementById('day-suggestions').innerHTML = daySuggestionsHtml(dayKnown, el.value);
   } else if (el.id === 'bw-weight') {
     showBodyWeightError(el, bodyWeightError(el.value, false));
   } else if (logger && el.dataset.field) {
@@ -2034,6 +2356,9 @@ function onKeyDown(e) {
   if (e.key === 'Enter' && e.target.id === 'plan-search' && planEdit) {
     e.preventDefault();
     planAddExercise(e.target.value);
+  } else if (e.key === 'Enter' && e.target.id === 'day-search' && e.target.value.trim()) {
+    e.preventDefault();
+    go(`#/exercise/${encodeURIComponent(e.target.value.trim().replace(/\s+/g, ' '))}`);
   }
 }
 
@@ -2045,7 +2370,7 @@ async function onSubmit(e) {
     const form = e.target;
     if (form.dataset.form === 'client') await saveClient(form);
     else if (form.dataset.form === 'bodyweight') await saveBodyWeight(form);
-    else if (form.dataset.form === 'quick-set') await saveQuickSet(form);
+    else if (form.dataset.form === 'set-sheet') await saveSetSheet(form);
   } catch (err) {
     console.error(err);
     await alertDialog('Couldn’t save', `<p>${esc(err.message)}</p>`);

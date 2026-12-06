@@ -10,8 +10,16 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 
 ## Names in the app
 
-- **Workout**: a saved plan for a client, such as Push, Pull or Legs. Tap **Start this workout** to log it.
-- **Session**: one day’s logged training (the green **Log Session** button).
+- **Workout**: a saved plan for a client, such as Push, Pull or Legs. Tap **Start this workout** to go through its exercises one at a time.
+- **Session**: one day’s logged training. You don’t create it: every set you log for a client on a day forms that day’s session. The green **Today** button opens it.
+
+## Logging at the gym
+
+- Each exercise has its own screen: today’s sets at the top, earlier days below with **Compared to previous**.
+- Tap the big green **+** to log a set (reps and weight; last set’s numbers show as grey hints; **Same as last time** copies them). It is saved straight away, with the time.
+- Tap a set to change or delete it. **Next exercise ›** and **‹ Previous** move through the workout.
+- A **rest timer** starts after each set (90 s unless you chose another length for that exercise). It keeps correct time if the phone locks, and beeps when it ends **only while the app is open**: iPhone doesn’t let web apps alert you when they are closed or the screen is locked.
+- To change a session’s date or note, or log a past day, use **Edit session** / **Log a past day** (the full form).
 
 ## Where your data lives
 
@@ -103,7 +111,8 @@ Data you enter in the computer preview stays in that browser only.
 | `js/backup.js` | Export, import checks, all-or-nothing restore, undo |
 | `js/units.js` | kg / lb conversion for display, and strict number-box checking |
 | `js/util.js` | Small helpers for dates and safe text |
-| `js/workouts.js` | Session and exercise calculations: volume, stats, repeat, Compared to previous, Start this workout |
+| `js/workouts.js` | Session and exercise calculations: volume, stats, days, sets per exercise, rest between sets, Compared to previous |
+| `js/timer.js` | Rest timer arithmetic (worked out from timestamps) |
 | `sw.js` | Service worker: keeps the app working offline |
 | `manifest.webmanifest` | App name, icon and colours for "Add to Home Screen" |
 | `icons/` | App icons (made by `tools/make-icons.mjs`) |

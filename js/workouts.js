@@ -247,7 +247,7 @@ export function addSetToToday(sessions, { clientId, name, set, unit, today, newI
   let ex = null;
   for (const e of w.exercises) if (exerciseKey(e.name) === key) ex = e; // the last matching one
   if (!ex) { ex = { name: name.trim(), sets: [] }; w.exercises.push(ex); }
-  ex.sets.push({ reps: set.reps, weight });
+  ex.sets.push({ reps: set.reps, weight, ...(set.at != null ? { at: set.at } : {}) });
   w.updatedAt = now;
   return w;
 }
@@ -294,4 +294,65 @@ export function unusualSets(exercises, unit, sessions, { date, excludeId = null,
     });
   }
   return out;
+}
+
+// ===================================================================
+// One exercise at a time: sets of a day, rest between sets, days
+// ===================================================================
+
+const oldestFirst = (a, b) => (a.date === b.date ? (a.createdAt || 0) - (b.createdAt || 0) : (a.date < b.date ? -1 : 1));
+
+// Every set of one exercise, oldest first, with where it is stored (so it can be edited):
+// [{ sessionId, date, ex (exercise index), idx (set index), set, unit }].
+// New sets are added to the end of the day's newest session, so this order is the order they were logged.
+export function exerciseSets(sessions, name, date = null) {
+  const key = exerciseKey(name);
+  const out = [];
+  for (const w of [...sessions].filter((x) => date == null || x.date === date).sort(oldestFirst)) {
+    w.exercises.forEach((e, ex) => {
+      if (exerciseKey(e.name) !== key) return;
+      e.sets.forEach((set, idx) => out.push({ sessionId: w.id, date: w.date, ex, idx, set, unit: w.unit }));
+    });
+  }
+  return out;
+}
+
+export const MAX_REST_SHOWN = 60 * 60 * 1000; // gaps over an hour aren't "rest"
+
+// Rest before each set = time since the previous set of the same exercise that day.
+// Returns milliseconds, or null (first set, a set without a saved time, or a gap over an hour).
+export function restGaps(items) {
+  return items.map((it, i) => {
+    const prev = items[i - 1];
+    if (!prev || prev.date !== it.date || it.set.at == null || prev.set.at == null) return null;
+    const gap = it.set.at - prev.set.at;
+    return gap > 0 && gap <= MAX_REST_SHOWN ? gap : null;
+  });
+}
+
+// The set logged just before `target` ({ sessionId, ex, idx }) for this exercise, up to `today`,
+// or the newest one if target is null. { set, unit } or null. Used by the typo check.
+export function previousSet(sessions, name, target = null, today = todayStr()) {
+  const items = exerciseSets(pastSessions(sessions, today), name);
+  if (!target) return items.length ? items[items.length - 1] : null;
+  const i = items.findIndex((it) => it.sessionId === target.sessionId && it.ex === target.ex && it.idx === target.idx);
+  return i > 0 ? items[i - 1] : null;
+}
+
+// All sessions of a client grouped by day (all sets on one day form that day's session),
+// newest first: [{ date, sessions (oldest first), exercises: [{ name, sets }] }].
+export function groupDays(sessions) {
+  const map = new Map();
+  for (const w of [...sessions].sort(oldestFirst)) {
+    if (!map.has(w.date)) map.set(w.date, { date: w.date, sessions: [], exercises: [] });
+    const day = map.get(w.date);
+    day.sessions.push(w);
+    for (const e of w.exercises) {
+      const key = exerciseKey(e.name);
+      let ex = day.exercises.find((x) => exerciseKey(x.name) === key);
+      if (!ex) { ex = { name: e.name.trim(), sets: [] }; day.exercises.push(ex); }
+      ex.sets.push(...e.sets.map((s) => ({ ...s, unit: w.unit })));
+    }
+  }
+  return [...map.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
 }

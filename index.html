@@ -25,11 +25,15 @@
     <noscript>Client Log needs JavaScript turned on.</noscript>
   </main>
 
-  <!-- Bottom of every screen: current client + Log Session, then the tab bar. -->
+  <!-- Bottom of every screen: rest timer and + (when shown), current client + Today, then the tab bar. -->
   <div class="dock">
+    <div class="dock-top">
+      <div id="rest-pill" class="rest-pill" role="group" aria-label="Rest timer" hidden></div>
+      <button id="fab" class="fab" data-action="add-set-open" aria-label="Log a set" hidden>+</button>
+    </div>
     <div class="client-bar">
       <button id="client-switch" class="client-switch" data-action="open-switcher" aria-label="Current client. Tap to switch."></button>
-      <button id="dock-action" class="pill" data-action="log-workout">Log Session</button>
+      <button id="dock-action" class="pill" data-action="log-workout">Today</button>
     </div>
     <nav class="tabbar" aria-label="Main">
       <a href="#/clients" data-tab="clients">

@@ -21,7 +21,7 @@ Clients do not log in. No accounts, no backend server. Installable web app (PWA)
 Dark, native-iPhone style: black background, dark grey rounded cards, iPhone system font, large bold titles, one green accent (main buttons, selected tab), yellow for highlighted numbers such as volume.
 
 ### Always visible (bottom of every screen)
-- **Client bar:** the current client's name with a ⌃⌄ switcher (opens a searchable client list), and a green **Log Session** pill. While a workout is open, the pill becomes **Save**. This is the only client switcher.
+- **Client bar:** the current client's name with a ⌃⌄ switcher (opens a searchable client list), and a green **Today** pill that opens today’s session for the client. While the full session form is open, the pill becomes **Save**. This is the only client switcher.
 - **Floating tab bar:** **Clients · Workouts · Sessions · Progress**; the selected tab is green. **Settings** is the ⚙ gear in the top-right corner.
 
 ### Names
@@ -42,13 +42,25 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 
 ### Workouts tab (saved plans, for the selected client)
 - The client’s workouts (name and exercise count), **+ New workout**, **Reorder** (↑ ↓), and **All exercises** (every exercise the client has logged).
-- **Workout screen:** its exercises, each with when the client last did it (“Today”, “Yesterday”, “2w ago”, “Never”), and **Start this workout**, which opens Log Session with these exercises and last time’s numbers as grey hints.
+- **Workout screen:** its exercises, each with when the client last did it (“Today · 3 sets”, “Yesterday”, “2w ago”, “Never”). Tap one, or **Start this workout** for the first, to open its exercise screen.
 - **Edit workout:** rename, reorder exercises (↑ ↓), remove them, and add them with a search box that suggests names this client has logged before (or adds a new name). Delete workout.
-- **Exercise history:** a **Compared to previous** card (latest session vs the one before: sets, reps, volume, weight per rep, each with change and %; green ▲ better, red ▼ worse, grey no change), then every set grouped by date, newest first (large green reps, orange weight). A **+** button logs a set for today (added to today’s session, or starts one).
+- **Exercise screen (logging is one exercise at a time):** only this exercise for the selected client. A **Today** block with today’s sets (set number, time logged, rest since the previous set such as “rest 1:32”, large green reps, orange weight), the **Compared to previous** card (latest day vs the one before: sets, reps, volume, weight per rep, each with change and %; green ▲ better, red ▼ worse, grey no change), then earlier days grouped by date, newest first.
+  - A big green floating **+** opens a small sheet: reps and weight, with the last set’s numbers as grey hints, **Same as last time**, the typo check, and **Save set**. The set is saved immediately, with its time.
+  - Tap a set to change or delete it.
+  - **‹ Previous** / **Next exercise ›** move through the workout in order; the last exercise shows **Finish**.
 
 ### Sessions tab (for the selected client)
-- Session history grouped by month, newest first. Tap one to view or edit it.
-- **Repeat last session** (also on the client profile) opens a new session pre-filled with the client's most recent exercises, sets, reps and weights, dated today.
+- Read-only summary: one row per day, grouped by month, newest first. All sets for a client on one day form that day’s session (days that already had several sessions are shown together; nothing stored is changed).
+- Tap a day → its exercises → tap one → its exercise screen. Today’s day screen also has **Start a workout** and a search box to log any exercise.
+- **Edit session** (date, note, all sets at once) and **+ Log a past day** use the full session form below.
+
+### Rest timer
+- Starts automatically after a set is saved: 90 s by default; quick lengths 60 / 90 / 120 / 180 s (tap the ring), **+15 / −15** while running, **Skip**. The last length chosen is remembered per exercise.
+- Shown as a pill with a progress ring above the bottom bar on every screen.
+- Stored as start and end times, so it stays correct after the phone is locked or the app is in the background.
+- At 0 with the app open: a short beep and the pill flashes. **iPhone can’t alert you while the app is closed or the screen is locked** (the pill says so).
+
+### Session logger (full form)
 
 ### Session logger
 - A banner that stays at the top: "Logging for: **Sarah M.**"
@@ -78,7 +90,7 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 
 ## 2. Main flow at the gym
 
-Open the app → tap the client chip → pick the client → **Workouts → Push → Start this workout** (or **Log Session** for a blank one) → adjust sets with +/− → **Save**.
+Open the app → tap the client chip → pick the client → **Workouts → Push → Start this workout** (or **Today** to pick any exercise) → tap **+**, enter reps and weight, **Save set** → rest timer runs → **+** again → **Next exercise ›** → **Finish**.
 
 ## 3. Tech choices
 
@@ -98,12 +110,13 @@ Open the app → tap the client chip → pick the client → **Workouts → Push
 - Every session, workout and weigh-in is tagged with its client; every screen shows only the selected client's records.
 - **Database versions:** version 2 added the workouts store. The upgrade only adds it; existing records are not touched (a test opens a real-shaped version-1 database and checks every record survives). Sessions keep their original storage name (`workouts`) so no data needs converting.
 - **Backup format 2** includes workouts (`plans`). Format-1 files (no workouts) still import.
+- **Set times:** sets logged one at a time also store the time (`at`, optional). No conversion was needed: older sets simply have no time, and older backups still import. A test opens a real-shaped database from before this change (several sessions on one day, sets without times, workouts, drafts) and checks every record is unchanged and that a new set only appends to that day’s newest session.
 
 ### Storage loss (the phone's copy is not guaranteed)
 iPhone storage for web apps is "best effort": iOS may clear it under storage pressure, and a lost or reset phone loses it. **Backups are the real safety net.**
 - The app asks for **persistent storage** at start-up. If the phone says no (or doesn't support it), a warning is shown on the main screen and in Settings.
 - **"Last backup: X days ago"** is always shown on the main screen.
-- **Automatic snapshots:** after every change to a client, session, workout or body weight, the app saves a snapshot inside itself and keeps the last 10. Settings → **Restore a snapshot** restores one all-or-nothing (with **Undo last restore**). Snapshots stay on the phone, so they don't replace backup files.
+- **Automatic snapshots:** after every change to a client, session, workout or body weight, the app saves a snapshot inside itself and keeps the last 10. All sets logged for one client on one day count as one change (that day’s snapshot is updated), so a workout doesn’t push out older snapshots. Settings → **Restore a snapshot** restores one all-or-nothing (with **Undo last restore**). Snapshots stay on the phone, so they don't replace backup files.
 - **One-tap backup file:** "Back up now" opens the share sheet (choose Save to Files). If iPhone reports it was cancelled, the app asks "Did you save the file?" and only updates Last backup on Yes. **Download backup file** is a fallback.
 - **Reminder:** after **10 changes or 7 days** since the last backup file, whichever comes first, the banner turns orange; the app asks at every 10th change and once a day on opening.
 - The app warns if it is open in Safari instead of the installed home-screen app.
@@ -130,7 +143,6 @@ iPhone storage for web apps is "best effort": iOS may clear it under storage pre
 ## 6. Later (v2)
 
 - Workout templates.
-- Copy any earlier workout (v1 can repeat the most recent one).
 - Charts for body weight and exercise progress.
 - Sample data (clearly labelled, removable).
 - Possibly: encrypted backups.

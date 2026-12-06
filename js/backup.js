@@ -8,6 +8,9 @@
 // "workouts" are logged sessions; "plans" are saved workout plans (Push, Pull...).
 // Format 1 files (made before workout plans existed) have no "plans" and still import.
 //
+// Sets logged one at a time also carry "at": the time the set was saved (milliseconds).
+// Older files have no times; they still import.
+//
 // It contains client data and is NOT encrypted.
 
 import * as db from './db.js';
@@ -98,11 +101,22 @@ let lastSnapshotAt = 0;
 
 // Saves a copy of all data now, labelled with what just changed. Keeps the newest 10.
 // clientId (if the change was about one client) lets the label be wiped if that client is deleted.
-export async function takeAutoSnapshot(reason, clientId = null) {
+// coalesceKey: changes that belong together (sets logged for one client on one day) share one
+// snapshot: if the newest snapshot has the same key, it is updated instead of adding another.
+// Returns { coalesced }.
+export async function takeAutoSnapshot(reason, clientId = null, coalesceKey = null) {
   const createdAt = Math.max(Date.now(), lastSnapshotAt + 1); // always newer than the last one
   lastSnapshotAt = createdAt;
   const backup = await buildBackup();
-  await db.addAutoSnapshot({ id: `auto-${createdAt}`, kind: 'auto', createdAt, reason, clientId, backup }, AUTO_SNAPSHOT_LIMIT);
+  if (coalesceKey) {
+    const newest = (await db.getAll('snapshots')).filter((x) => x.kind === 'auto').sort((a, b) => b.createdAt - a.createdAt)[0];
+    if (newest && newest.coalesceKey === coalesceKey) {
+      await db.put('snapshots', { ...newest, createdAt, reason, clientId, backup });
+      return { coalesced: true };
+    }
+  }
+  await db.addAutoSnapshot({ id: `auto-${createdAt}`, kind: 'auto', createdAt, reason, clientId, coalesceKey, backup }, AUTO_SNAPSHOT_LIMIT);
+  return { coalesced: false };
 }
 
 // When the app opens: if there is data but no automatic snapshot yet (e.g. right after
@@ -206,6 +220,7 @@ export function validateBackup(obj) {
         if (!isObj(s)) return add(`${exWhere}, set ${k + 1} is not valid.`);
         if (!isOptCount(s.reps)) add(`${exWhere}, set ${k + 1} has invalid reps.`);
         if (!isOptAmount(s.weight)) add(`${exWhere}, set ${k + 1} has an invalid weight.`);
+        if (s.at != null && !(typeof s.at === 'number' && Number.isFinite(s.at) && s.at > 0)) add(`${exWhere}, set ${k + 1} has an invalid time.`);
       });
     });
   });

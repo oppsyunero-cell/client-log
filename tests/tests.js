@@ -12,8 +12,9 @@ import { isDateStr, relativeDate } from '../js/util.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
-  unusualSets, previousSets,
+  unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays,
 } from '../js/workouts.js';
+import { startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest, REST_DEFAULT, REST_CHOICES } from '../js/timer.js';
 
 const TEST_DB = 'client-log-test';
 const logEl = document.getElementById('log');
@@ -768,6 +769,186 @@ await test('Quick "+" set: added to today\'s session, or a new session is starte
   assertEqual(other.exercises.map((e) => e.name), ['squat', 'Row', 'Deadlift'], 'new exercise added at the end');
   const bw = addSetToToday([today], { ...opts, set: { reps: 12, weight: null } });
   assertEqual(bw.exercises[0].sets[1], { reps: 12, weight: null }, 'set without weight');
+});
+
+// ---------- One exercise at a time: set times, days, rest timer ----------
+
+await test('Rest timer: counts from the clock, so it is right after the phone was locked', () => {
+  const t = startRest({ now: 1000000, duration: 90, exercise: 'Squat', clientId: 'c' });
+  assert(t.endsAt === 1000000 + 90000 && t.duration === 90, 'ends 90 s after the set');
+  assert(remainingMs(t, 1000000) === 90000 && fractionLeft(t, 1000000) === 1, 'full at the start');
+  assert(fmtCountdown(remainingMs(t, 1000000 + 400)) === '1:30', 'shows 1:30 for the first second');
+  // No ticks happen while locked: 70 s later the time left is still correct.
+  assert(fmtCountdown(remainingMs(t, 1000000 + 70000)) === '0:20', 'after 70 s locked: 0:20');
+  assert(Math.abs(fractionLeft(t, 1000000 + 45000) - 0.5) < 1e-9, 'ring half way');
+  assert(remainingMs(t, 1000000 + 600000) === 0 && fmtCountdown(0) === '0:00', 'unlocked long after: done, never negative');
+  assert(startRest({ now: 0, duration: 3 }).duration === 15 && startRest({ now: 0, duration: 99999 }).duration === 900, 'kept between 15 s and 15 min');
+});
+
+await test('Rest timer: +15 / −15, quick lengths, and rest shown between sets', () => {
+  const t = startRest({ now: 0, duration: 90 });
+  assert(adjustRest(t, 15, 10000).endsAt === 105000 && adjustRest(t, 15, 10000).duration === 105, '+15');
+  assert(adjustRest(t, -15, 10000).endsAt === 75000, '−15');
+  assert(adjustRest(t, -15, 80000).endsAt === 80000, '−15 near the end: ends now, not in the past');
+  assert(adjustRest(startRest({ now: 0, duration: 15 }), -15, 1000).endsAt === 15000, 'never shorter than 15 s');
+  const long = setRestLength(t, 120);
+  assert(long.endsAt === 120000 && long.duration === 120 && long.startedAt === 0, '2 min counted from the set');
+  assert(REST_DEFAULT === 90 && REST_CHOICES.join() === '60,90,120,180', 'default and choices');
+  assert(fmtRest(92000) === '1:32' && fmtRest(4400) === '0:04', 'rest 1:32');
+});
+
+await test('Exercise screen data: sets in order with times, rest between sets, sets before', () => {
+  const sessions = [
+    S('a', '2026-12-06', 'kg', [{ name: 'Squat', sets: [{ reps: 5, weight: 100, at: 1000 }, { reps: 5, weight: 100, at: 93000 }] }], 10),
+    S('b', '2026-12-06', 'kg', [{ name: 'squat ', sets: [{ reps: 4, weight: 105, at: 200000 }] }, { name: 'Row', sets: [{ reps: 8, weight: 40 }] }], 20),
+    S('old', '2026-11-29', 'lb', [{ name: 'Squat', sets: [{ reps: 5, weight: 200 }] }], 5),
+    S('future', '2026-12-20', 'kg', [{ name: 'Squat', sets: [{ reps: 1, weight: 999 }] }], 30),
+  ];
+  const today = exerciseSets(sessions, 'SQUAT', '2026-12-06');
+  assertEqual(today.map((x) => [x.sessionId, x.ex, x.idx, x.set.weight]), [['a', 0, 0, 100], ['a', 0, 1, 100], ['b', 0, 0, 105]], 'both sessions of the day, oldest first');
+  assertEqual(restGaps(today), [null, 92000, 107000], 'rest before each set');
+  const all = exerciseSets(sessions, 'Squat');
+  assert(all[0].sessionId === 'old' && all[0].unit === 'lb', 'all days oldest first, with the unit');
+  assert(restGaps(all)[1] === null, 'no rest across days');
+  assertEqual(restGaps([{ date: 'd', set: { at: 0 } }, { date: 'd', set: { at: 2 * 3600000 } }, { date: 'd', set: {} }]), [null, null, null], 'over an hour, or no time saved: not shown');
+  assert(previousSet(sessions, 'Squat', null, '2026-12-06').set.weight === 105, 'hint: newest set (not the future one)');
+  assert(previousSet(sessions, 'Squat', { sessionId: 'b', ex: 0, idx: 0 }, '2026-12-06').set.weight === 100, 'editing a set: the one before it');
+  assert(previousSet(sessions, 'Squat', { sessionId: 'old', ex: 0, idx: 0 }, '2026-12-06') === null, 'the very first set: nothing before');
+  assert(previousSet(sessions, 'Deadlift', null, '2026-12-06') === null, 'new exercise: no hint');
+});
+
+await test('Sessions tab: one row per day, several sessions on a day are shown together', () => {
+  const sessions = [
+    S('a', '2026-12-06', 'kg', [{ name: 'Squat', sets: [{ reps: 5, weight: 100 }] }], 10),
+    S('b', '2026-12-06', 'lb', [{ name: 'squat', sets: [{ reps: 5, weight: 220 }] }, { name: 'Row', sets: [] }], 20),
+    S('c', '2026-12-01', 'kg', [{ name: 'Bench', sets: [] }], 5),
+  ];
+  const days = groupDays(sessions);
+  assertEqual(days.map((d) => d.date), ['2026-12-06', '2026-12-01'], 'newest day first');
+  assertEqual(days[0].sessions.map((w) => w.id), ['a', 'b'], 'both sessions of the day');
+  assertEqual(days[0].exercises, [{ name: 'Squat', sets: [{ reps: 5, weight: 100, unit: 'kg' }, { reps: 5, weight: 220, unit: 'lb' }] }, { name: 'Row', sets: [] }], 'same exercise merged, each set keeps its unit');
+  assert(sessions[1].exercises[0].sets[0].unit === undefined, 'stored sessions not changed');
+});
+
+await test('Logging a set: its time is saved, and it goes into the day\'s newest session', () => {
+  const opts = { clientId: 'c', name: 'Squat', set: { reps: 5, weight: 100, at: 1765000000000 }, unit: 'kg', today: '2026-12-06', newId: () => 'n', now: 50 };
+  const morning = S('m', '2026-12-06', 'kg', [{ name: 'Squat', sets: [{ reps: 5, weight: 90 }] }], 10);
+  const evening = S('e', '2026-12-06', 'kg', [{ name: 'Row', sets: [] }], 20);
+  const added = addSetToToday([morning, evening], opts);
+  assert(added.id === 'e', 'newest session of the day');
+  assertEqual(added.exercises[1], { name: 'Squat', sets: [{ reps: 5, weight: 100, at: 1765000000000 }] }, 'time kept');
+  const fresh = addSetToToday([], { ...opts, set: { reps: 5, weight: 100 } });
+  assert(!('at' in fresh.exercises[0].sets[0]), 'no time given: none added');
+});
+
+await test('Snapshots: a day\'s sets for one client count as one change', async () => {
+  await freshDb();
+  await seed(sampleData('k'));
+  await takeAutoSnapshot('Client added', 'k-c1');
+  const first = await takeAutoSnapshot('Sets logged', 'k-c1', 'sets:k-c1:2026-12-06');
+  assert(first.coalesced === false, 'first set: a new snapshot');
+  await db.put('workouts', { id: 'k-w9', clientId: 'k-c1', date: '2026-12-06', unit: 'kg', note: '', createdAt: 9, updatedAt: 9, exercises: [{ name: 'Row', sets: [{ reps: 8, weight: 40, at: 5 }] }] });
+  const second = await takeAutoSnapshot('Sets logged', 'k-c1', 'sets:k-c1:2026-12-06');
+  assert(second.coalesced === true, 'next set the same day: same snapshot');
+  let snaps = await listAutoSnapshots();
+  assert(snaps.length === 2, `still 2 snapshots (got ${snaps.length})`);
+  assert(snaps[0].counts.workouts === 3 && snaps[1].counts.workouts === 2, 'the newest holds the latest sets, the older one is untouched');
+  await takeAutoSnapshot('Client edited', 'k-c1');
+  const third = await takeAutoSnapshot('Sets logged', 'k-c1', 'sets:k-c1:2026-12-06');
+  assert(third.coalesced === false, 'after another change: a new snapshot again');
+  snaps = await listAutoSnapshots();
+  assert(snaps.length === 4, 'four snapshots');
+});
+
+await test('Validation: set times must be real times; sets without one are fine', () => {
+  const ok = sampleData('t');
+  ok.workouts[0].exercises[0].sets[0].at = 1765000000000;
+  assert(validateBackup(wrap(ok)).ok, 'a set with a time');
+  const d = sampleData('t');
+  d.workouts[0].exercises[0].sets[0].at = '12:30';
+  assert(!validateBackup(wrap(d)).ok, 'text time rejected');
+  d.workouts[0].exercises[0].sets[0].at = -5;
+  assert(!validateBackup(wrap(d)).ok, 'negative time rejected');
+  d.workouts[0].exercises[0].sets[0].at = 0;
+  assert(!validateBackup(wrap(d)).ok, 'zero time rejected');
+});
+
+// Builds a database exactly as the previous version (before one-exercise-at-a-time) left it.
+function realisticV2Data() {
+  const v1 = realisticV1Data();
+  const workouts = [
+    ...v1.workouts,
+    // Two sessions on the same day (the old app allowed it), sets without times
+    { id: 'w-4', clientId: 'm1abc-xyz1', date: '2026-12-05', unit: 'kg', note: 'Morning', createdAt: 1764920000000, updatedAt: 1764920000000,
+      exercises: [{ name: 'Bench Press', sets: [{ reps: 8, weight: 45 }, { reps: 7, weight: 45 }] }] },
+    { id: 'w-5', clientId: 'm1abc-xyz1', date: '2026-12-05', unit: 'lb', note: 'Evening top-up', createdAt: 1764950000000, updatedAt: 1764950000000,
+      exercises: [{ name: 'bench press', sets: [{ reps: 10, weight: 95 }] }, { name: 'Plank', sets: [{ reps: 60, weight: null }] }] },
+  ];
+  const plans = [
+    { id: 'p-1', clientId: 'm1abc-xyz1', name: 'Upper', exercises: ['Bench Press', 'Assisted pull-up', 'Plank'], order: 0, createdAt: 1764700000000, updatedAt: 1764700000000 },
+    { id: 'p-2', clientId: 'm1abd-xyz2', name: 'Legs', exercises: ['Squat'], order: 0, createdAt: 1764700000001, updatedAt: 1764700000001 },
+  ];
+  const meta = [...v1.meta, { key: 'draft:m1abc-xyz1:w-2', value: { date: '2026-12-02', unit: 'kg', note: 'half edited', exercises: [{ name: 'bench press', sets: [{ reps: 8, weight: 47.5 }] }] } }];
+  return { ...v1, workouts, plans, meta };
+}
+
+await test('Update: existing sessions, sets, workouts and settings are unchanged by the new logging', async () => {
+  await freshDb();
+  const v2 = realisticV2Data();
+  const raw = await openRaw(2, (d) => {
+    d.createObjectStore('clients', { keyPath: 'id' });
+    d.createObjectStore('workouts', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+    d.createObjectStore('bodyweights', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+    d.createObjectStore('plans', { keyPath: 'id' }).createIndex('clientId', 'clientId');
+    d.createObjectStore('meta', { keyPath: 'key' });
+    d.createObjectStore('snapshots', { keyPath: 'id' });
+  });
+  await rawPutAll(raw, v2);
+  raw.close();
+
+  db.useDatabase(TEST_DB);
+  for (const s of ['clients', 'workouts', 'bodyweights', 'plans', 'snapshots']) assertEqual(await db.getAll(s), v2[s], `${s} unchanged`);
+  const byKey = (list) => [...list].sort((x, y) => (x.key < y.key ? -1 : 1));
+  assertEqual(byKey(await db.getAll('meta')), byKey(v2.meta), 'settings and unsaved drafts unchanged');
+
+  // Old sessions show up in the new screens.
+  const sarah = await db.getByClient('workouts', 'm1abc-xyz1');
+  const days = groupDays(sarah);
+  assertEqual(days.map((d) => d.date), ['2026-12-05', '2026-12-02', '2026-11-28'], 'one row per day');
+  assert(days[0].sessions.length === 2 && days[0].exercises.length === 2 && days[0].exercises[0].sets.length === 3, 'two old sessions on one day shown together');
+  const bench = exerciseSets(sarah, 'bench press');
+  assert(bench.length === 7 && restGaps(bench).every((g) => g === null), 'all old bench sets listed; no rest shown (no times saved)');
+
+  // Logging a new set that day only adds to the newest session; everything else stays the same.
+  const changed = addSetToToday(sarah, { clientId: 'm1abc-xyz1', name: 'Bench Press', set: { reps: 6, weight: 100, at: 1764960000000 }, unit: 'lb', today: '2026-12-05', newId: () => 'x', now: 1764960000000 });
+  assert(changed.id === 'w-5', 'added to the evening session');
+  await db.put('workouts', changed);
+  const after = await db.getAll('workouts');
+  assertEqual(after.filter((w) => w.id !== 'w-5'), v2.workouts.filter((w) => w.id !== 'w-5'), 'other sessions untouched');
+  const w5 = after.find((w) => w.id === 'w-5');
+  const was = v2.workouts.find((w) => w.id === 'w-5');
+  assertEqual(w5.exercises[0].sets, [...was.exercises[0].sets, { reps: 6, weight: 100, at: 1764960000000 }], 'only the new set appended, with its time');
+  assertEqual(w5.exercises[1], was.exercises[1], 'other exercise in that session untouched');
+  assert(w5.note === was.note && w5.date === was.date && w5.createdAt === was.createdAt, 'note, date, creation time kept');
+});
+
+await test('Backups keep set times; old backups without times still import', async () => {
+  await freshDb();
+  const data = sampleData('z');
+  data.workouts[0].exercises[0].sets[0].at = 1765000000000;
+  data.workouts[0].exercises[0].sets[1].at = 1765000092000;
+  await seed(data);
+  const file = throughFile(await buildBackup());
+  assert(file.data.workouts.find((w) => w.id === 'z-w1').exercises[0].sets[1].at === 1765000092000, 'time in the backup file');
+  await freshDb();
+  await restoreBackup(file);
+  assertEqual(await readAll(), data, 'times restored exactly');
+  // An old backup (before set times existed)
+  const old = sampleData('y');
+  const oldFile = throughFile(wrap(old));
+  assert(validateBackup(oldFile).ok, 'old file valid');
+  await restoreBackup(oldFile);
+  assertEqual(await readAll(), old, 'old file restored exactly, no times invented');
 });
 
 // ---------------------------------------------------------------------------
