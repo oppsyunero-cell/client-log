@@ -45,6 +45,7 @@ const state = {
   showArchived: false,
   weekOffset: 0,         // week strip on Progress: 0 = this week, -1 = last week...
   reorderPlans: false,   // Workouts tab: showing the up/down buttons
+  reorderedFor: null,    // client whose workouts were reordered but not yet recorded as a change
 };
 
 let logger = null;       // the session currently being logged
@@ -267,6 +268,10 @@ async function render() {
   if (location.hash !== lastHash) window.scrollTo(0, 0);
   lastHash = location.hash;
   if (after) after();
+  if (state.reorderedFor && parts[0] !== 'workouts') { // left the Workouts tab while reordering
+    state.reorderPlans = false;
+    recordReorder().catch((err) => console.error(err));
+  }
   updateDock();
 }
 
@@ -1107,6 +1112,15 @@ async function viewPlans() {
 }
 
 // ↑ / ↓ in reorder mode: swap with the neighbour and save both positions together.
+// A reorder (several ↑ ↓ taps) counts as ONE change: one snapshot, one step toward the
+// backup reminder. Recorded when "Done" is tapped or the Workouts tab is left.
+async function recordReorder() {
+  const clientId = state.reorderedFor;
+  if (!clientId) return;
+  state.reorderedFor = null;
+  await afterChange(`Workouts reordered: ${clientName(clientId)}`, clientId);
+}
+
 async function movePlan(id, d) {
   const c = selectedClient();
   if (!c) return;
@@ -1117,6 +1131,7 @@ async function movePlan(id, d) {
   [plans[i], plans[j]] = [plans[j], plans[i]];
   const now = Date.now();
   await db.putMany('plans', plans.map((p, k) => ({ ...p, order: k, updatedAt: p.order === k ? p.updatedAt : now })));
+  state.reorderedFor = c.id; // recorded as one change when reordering is finished
   await render();
 }
 
@@ -1438,8 +1453,23 @@ async function saveQuickSet(form) {
   const name = form.dataset.name;
   const sessions = await db.getByClient('workouts', c.id);
   const today = todayStr();
+  const set = { reps: reps.value, weight: weight.value };
+  // No saved session today, but a new session for today is being logged (unsaved)?
+  // Then the set belongs to that session: add it there, so saving it later includes the set.
+  const newKey = draftKey(c.id, 'new');
+  const newDraft = await db.getMeta(newKey, null);
+  if (newDraft && newDraft.date === today && !sessions.some((w) => w.date === today)) {
+    const merged = addSetToToday([{ ...newDraft, id: 'new', clientId: c.id, date: today }], {
+      clientId: c.id, name, set, unit: state.unit, today, newId, now: Date.now(),
+    });
+    await db.setMeta(newKey, { ...newDraft, exercises: merged.exercises });
+    await render();
+    await alertDialog('Added to the session in progress',
+      '<p>You have an unsaved session for today, so the set was added to it. <strong>Open it from the Sessions tab and tap Save</strong> to keep it.</p>');
+    return;
+  }
   const session = addSetToToday(sessions, {
-    clientId: c.id, name, set: { reps: reps.value, weight: weight.value }, unit: state.unit, today, newId, now: Date.now(),
+    clientId: c.id, name, set, unit: state.unit, today, newId, now: Date.now(),
   });
   // If that session has unsaved edits (a draft), add the set there too, so saving the
   // draft later can't drop it. Both are written together (all or nothing).
@@ -1448,7 +1478,7 @@ async function saveQuickSet(form) {
   const meta = [];
   if (draft) {
     const merged = addSetToToday([{ ...draft, id: session.id, clientId: c.id, date: today }], {
-      clientId: c.id, name, set: { reps: reps.value, weight: weight.value }, unit: state.unit, today, newId, now: Date.now(),
+      clientId: c.id, name, set, unit: state.unit, today, newId, now: Date.now(),
     });
     meta.push({ key, value: { ...draft, exercises: merged.exercises } });
   }
@@ -1837,7 +1867,11 @@ const actions = {
   'delete-workout': () => deleteWorkout(),
   'discard-draft': () => discardDraft(),
   // Workouts (saved plans)
-  'plan-reorder': () => { state.reorderPlans = !state.reorderPlans; return render(); },
+  'plan-reorder': async () => {
+    state.reorderPlans = !state.reorderPlans;
+    await render();
+    if (!state.reorderPlans) await recordReorder();
+  },
   'plan-move': (el) => movePlan(el.dataset.id, Number(el.dataset.d)),
   'start-plan': (el) => startPlan(el.dataset.id),
   'plan-ex-add': (el) => planAddExercise(el.dataset.name),
