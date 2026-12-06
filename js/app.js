@@ -29,7 +29,7 @@ import {
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays,
 } from './workouts.js';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -45,6 +45,7 @@ const state = {
   unit: 'kg',
   lastBackupAt: null,
   changesSinceBackup: 0, // client / workout / body-weight changes since the last external backup
+  lastSetAt: null,       // when the last set was logged (no backup popup while training)
   installed: false,
   persist: 'unknown', // true | false | 'unsupported'
   search: '',
@@ -93,7 +94,10 @@ async function start() {
   document.addEventListener('click', onFocusIn);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushDraft();
-    else updateRestPill(); // back from the lock screen: the time left is worked out from the clock
+    else {
+      updateRestPill(); // back from the lock screen: the time left is worked out from the clock
+      maybeBackupPrompt('open').catch((err) => console.error(err));
+    }
   });
   window.addEventListener('pagehide', flushDraft);
   window.addEventListener('hashchange', render);
@@ -102,7 +106,8 @@ async function start() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('Offline mode unavailable:', err));
   }
-  remindIfBackupDue().catch((err) => console.error(err));
+  startedUp = true;
+  maybeBackupPrompt('open').catch((err) => console.error(err));
 }
 
 async function loadState() {
@@ -112,25 +117,50 @@ async function loadState() {
   state.selectedId = state.clients.some((c) => c.id === sel) ? sel : null;
   state.lastBackupAt = await db.getMeta('lastBackupAt', null);
   state.changesSinceBackup = await db.getMeta('changesSinceBackup', await db.getMeta('workoutsSinceBackup', 0));
+  state.lastSetAt = await db.getMeta('lastSetAt', null);
 }
 
-// When the app opens: if a backup is due (10 changes or 7 days, whichever first),
-// ask once per day. The orange banner stays until a backup is made.
-async function remindIfBackupDue() {
+// The "Time to back up" popup. Never while training: not while a rest timer runs or within
+// 10 minutes of logging a set. A popup that comes due then (every 10th change) waits, and is shown
+// on the Clients screen, or when the app is opened with no set logged in the last hour.
+// Otherwise it is asked at most once a day while a backup is due (10 changes or 7 days).
+const QUIET_AFTER_SET = 10 * 60 * 1000;
+const QUIET_ON_OPEN = 60 * 60 * 1000;
+let backupPromptOpen = false;
+let startedUp = false; // the Clients screen drawn while the app opens follows the 'open' rule
+
+function trainingNow(now = Date.now()) {
+  return !!(rest && !rest.done) || (state.lastSetAt != null && now - state.lastSetAt < QUIET_AFTER_SET);
+}
+
+// where: 'open' (app opened or brought back), 'clients' (Clients screen shown), 'change' (10th change)
+async function maybeBackupPrompt(where) {
+  if (backupPromptOpen || trainingNow()) return;
+  if (where === 'clients' && !startedUp) return;
+  if (where === 'open' && state.lastSetAt != null && Date.now() - state.lastSetAt < QUIET_ON_OPEN) return;
+  if (overlayRoot.innerHTML || logger || planEdit) return; // never on top of a sheet or a form being filled in
   const { due, days } = currentBackupStatus();
-  if (!due) return;
+  const pending = await db.getMeta('backupPromptPending', false);
+  if (!due) { if (pending) await db.delMeta('backupPromptPending'); return; }
   const today = todayStr();
-  if ((await db.getMeta('lastBackupReminder', null)) === today) return;
-  await db.setMeta('lastBackupReminder', today);
-  const why = days == null
-    ? 'You haven’t made a backup file yet.'
-    : state.changesSinceBackup >= REMIND_AFTER_CHANGES
-      ? `You’ve made <strong>${state.changesSinceBackup} changes</strong> since your last backup.`
-      : `Your last backup was <strong>${days} days ago</strong>.`;
-  const ok = await confirmDialog('Time to back up',
-    `<p>${why}</p><p>A backup file protects your clients’ records if this phone is lost or its storage is cleared.</p>`,
-    'Back up now');
-  if (ok) await exportBackup();
+  if (!pending && (await db.getMeta('lastBackupReminder', null)) === today) return;
+  if (backupPromptOpen || trainingNow() || overlayRoot.innerHTML) return; // re-check after waiting
+  backupPromptOpen = true;
+  try {
+    await db.delMeta('backupPromptPending');
+    await db.setMeta('lastBackupReminder', today);
+    const why = days == null
+      ? 'You haven’t made a backup file yet.'
+      : state.changesSinceBackup >= REMIND_AFTER_CHANGES
+        ? `You’ve made <strong>${state.changesSinceBackup} changes</strong> since your last backup.`
+        : `Your last backup was <strong>${days} days ago</strong>.`;
+    const ok = await confirmDialog('Time to back up',
+      `<p>${why}</p><p>A backup file protects your clients’ records if this phone is lost or its storage is cleared.</p>`,
+      'Back up now');
+    if (ok) await exportBackup();
+  } finally {
+    backupPromptOpen = false;
+  }
 }
 
 // Is the app installed on the home screen, and has the phone agreed to keep its data?
@@ -284,6 +314,7 @@ async function render() {
   if (location.hash !== lastHash) window.scrollTo(0, 0);
   lastHash = location.hash;
   if (after) after();
+  if (main.querySelector('#client-list')) maybeBackupPrompt('clients').catch((err) => console.error(err));
   if (state.reorderedFor && parts[0] !== 'workouts') { // left the Workouts tab while reordering
     state.reorderPlans = false;
     recordReorder().catch((err) => console.error(err));
@@ -969,12 +1000,9 @@ async function afterChange(reason, clientId = null, coalesceKey = null) {
   await db.setMeta('changesSinceBackup', state.changesSinceBackup);
   const n = state.changesSinceBackup;
   if (n >= REMIND_AFTER_CHANGES && n % REMIND_AFTER_CHANGES === 0) {
+    await db.setMeta('backupPromptPending', true); // shown now, or later if training (see maybeBackupPrompt)
     await render(); // refresh the backup banner
-    const ok = await confirmDialog('Time to back up',
-      `<p>You’ve made <strong>${n} changes</strong> since your last backup.</p>
-       <p>A backup file protects your clients’ records if this phone is lost or its storage is cleared.</p>`,
-      'Back up now');
-    if (ok) await exportBackup();
+    await maybeBackupPrompt('change');
   }
 }
 
@@ -1520,29 +1548,28 @@ async function viewExercise(rawName, ctx = null) {
   const cmp = compareLatest(history, state.unit);
   const earlierDates = [...new Set(history.filter((h) => h.date < today).map((h) => h.date))];
 
-  const nav = ctx ? (() => {
-    const base = `#/plan/${encodeURIComponent(ctx.plan.id)}/ex/`;
-    const last = ctx.index >= ctx.plan.exercises.length - 1;
-    return `<div class="ex-nav">
+  // Moving through a workout: one full row under today's sets, and a small "Next ›" in the header.
+  const base = ctx ? `#/plan/${encodeURIComponent(ctx.plan.id)}/ex/` : '';
+  const last = ctx && ctx.index >= ctx.plan.exercises.length - 1;
+  const nextHref = ctx ? (last ? `#/day/${today}` : `${base}${ctx.index + 1}`) : '';
+  const nav = ctx ? `<div class="ex-nav">
       ${ctx.index > 0 ? `<a class="btn secondary" href="${base}${ctx.index - 1}">‹ Previous</a>` : '<span></span>'}
-      ${last ? `<a class="btn secondary" href="#/day/${today}">Finish ›</a>` : `<a class="btn secondary" href="${base}${ctx.index + 1}">Next exercise ›</a>`}
-    </div>`;
-  })() : '';
+      <a class="btn secondary" href="${nextHref}">${last ? 'Finish ›' : 'Next exercise ›'}</a>
+    </div>` : '';
 
-  const html = `<h1>${esc(name)}</h1>
+  const html = `<div class="ex-head"><h1>${esc(name)}</h1>${ctx ? `<a class="ex-next-mini" href="${nextHref}">${last ? 'Finish ›' : 'Next ›'}</a>` : ''}</div>
     <p class="subtitle">${ctx ? `${esc(ctx.plan.name)} · ${ctx.index + 1} of ${ctx.plan.exercises.length} · ` : ''}For ${esc(c.name)} · weights in ${state.unit}</p>
-    ${nav}
     <section class="card today-block">
       <div class="today-head"><span>Today</span><span class="muted small">${plural(todayItems.length, 'set')}</span></div>
       ${todayItems.length ? setListHtml(todayItems, name) : '<p class="muted small no-margin">No sets yet today. Tap <strong>+</strong> to log one.</p>'}
     </section>
+    ${nav}
     ${cmp ? compareCardHtml(cmp) : ''}
     ${earlierDates.map((date) => `<div class="hday">
         <div class="hday-head"><span>${esc(formatDate(date))}</span><span class="date">${esc(relativeDate(date))}</span></div>
         <div class="card hcard">${setListHtml(exerciseSets(sessions, name, date), name) || '<p class="muted small no-margin">No sets recorded</p>'}</div>
       </div>`).join('')}
-    ${!todayItems.length && !earlierDates.length ? `<p class="muted small">${esc(c.name)} hasn’t logged this exercise yet.</p>` : ''}
-    ${nav}`;
+    ${!todayItems.length && !earlierDates.length ? `<p class="muted small">${esc(c.name)} hasn’t logged this exercise yet.</p>` : ''}`;
   return { html, after: () => showFab(name) };
 }
 
@@ -1676,6 +1703,8 @@ async function logNewSet(c, name, value) {
     meta.push({ key, value: { ...draft, exercises: merged.exercises } });
   }
   await db.putWithMeta('workouts', session, meta);
+  state.lastSetAt = now; // no backup popup for the next 10 minutes
+  db.setMeta('lastSetAt', now).catch((err) => console.error(err));
   closeOverlay();
   await startRestTimer(name, c.id);
   await render();
@@ -2036,6 +2065,10 @@ function drawRestPill() {
   document.body.classList.add('has-rest');
   restPillEl.innerHTML = `
     ${restMoreOpen ? `<div class="rest-more">
+      ${rest.done ? '' : `<div class="rest-choices rest-adjusts">
+        <button data-action="rest-adjust" data-d="-15" aria-label="15 seconds less">−15 s</button>
+        <button data-action="rest-adjust" data-d="15" aria-label="15 seconds more">+15 s</button>
+      </div>`}
       <div class="rest-choices">${REST_CHOICES.map((s) => `<button data-action="rest-length" data-s="${s}" class="${rest.duration === s ? 'on' : ''}">${s < 120 ? `${s}s` : `${s / 60} min`}</button>`).join('')}</div>
       <p class="rest-note">Rest for ${esc(rest.exercise)} is remembered. iPhone can’t alert you while the app is closed or the screen is locked; the timer still keeps time.</p>
     </div>` : ''}
@@ -2044,9 +2077,9 @@ function drawRestPill() {
         <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16" class="ring-bg"/><circle cx="20" cy="20" r="16" class="ring-fg" stroke-dasharray="${RING}"/></svg>
         <span class="rest-time" role="timer" aria-live="off"></span>
       </button>
-      <span class="rest-label"></span>
-      <button class="rest-btn" data-action="rest-adjust" data-d="-15" aria-label="15 seconds less">−15</button>
-      <button class="rest-btn" data-action="rest-adjust" data-d="15" aria-label="15 seconds more">+15</button>
+      <button class="rest-label" data-action="rest-more" aria-expanded="${restMoreOpen}">
+        <span class="rest-kicker"></span><span class="rest-name">${esc(rest.exercise)}</span>
+      </button>
       <button class="rest-btn skip" data-action="rest-skip">${rest.done ? 'Close' : 'Skip'}</button>
     </div>`;
   updateRestPill();
@@ -2064,7 +2097,7 @@ function updateRestPill() {
   if (!timeEl) return;
   timeEl.textContent = rest.done ? '0:00' : fmtCountdown(left);
   ring.style.strokeDashoffset = String(RING * (1 - fractionLeft(rest, now)));
-  label.textContent = rest.done ? 'Rest over' : `Rest · ${rest.exercise}`;
+  label.querySelector('.rest-kicker').textContent = rest.done ? 'Rest over' : (restMoreOpen ? 'Rest · tap to close' : 'Rest · tap for options');
   if (!rest.done && left === 0) finishRest(now);
 }
 

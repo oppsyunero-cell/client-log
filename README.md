@@ -18,7 +18,7 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 - Each exercise has its own screen: today’s sets at the top, earlier days below with **Compared to previous**.
 - Tap the big green **+** to log a set (reps and weight; last set’s numbers show as grey hints; **Same as last time** copies them). It is saved straight away, with the time.
 - Tap a set to change or delete it. **Next exercise ›** and **‹ Previous** move through the workout.
-- A **rest timer** starts after each set (90 s unless you chose another length for that exercise). It keeps correct time if the phone locks, and beeps when it ends **only while the app is open**: iPhone doesn’t let web apps alert you when they are closed or the screen is locked.
+- A **rest timer** starts after each set (90 s unless you chose another length for that exercise). Tap the timer for −15 / +15 and other lengths. It keeps correct time if the phone locks, and beeps when it ends **only while the app is open**: iPhone doesn’t let web apps alert you when they are closed or the screen is locked.
 - To change a session’s date or note, or log a past day, use **Edit session** / **Log a past day** (the full form).
 
 ## Where your data lives

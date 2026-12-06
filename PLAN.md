@@ -47,7 +47,7 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 - **Exercise screen (logging is one exercise at a time):** only this exercise for the selected client. A **Today** block with today’s sets (set number, time logged, rest since the previous set such as “rest 1:32”, large green reps, orange weight), the **Compared to previous** card (latest day vs the one before: sets, reps, volume, weight per rep, each with change and %; green ▲ better, red ▼ worse, grey no change), then earlier days grouped by date, newest first.
   - A big green floating **+** opens a small sheet: reps and weight, with the last set’s numbers as grey hints, **Same as last time**, the typo check, and **Save set**. The set is saved immediately, with its time.
   - Tap a set to change or delete it.
-  - **‹ Previous** / **Next exercise ›** move through the workout in order; the last exercise shows **Finish**.
+  - **‹ Previous** / **Next exercise ›** (one row, right under today’s sets, plus a small **Next ›** next to the title) move through the workout in order; the last exercise shows **Finish**.
 
 ### Sessions tab (for the selected client)
 - Read-only summary: one row per day, grouped by month, newest first. All sets for a client on one day form that day’s session (days that already had several sessions are shown together; nothing stored is changed).
@@ -55,7 +55,7 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 - **Edit session** (date, note, all sets at once) and **+ Log a past day** use the full session form below.
 
 ### Rest timer
-- Starts automatically after a set is saved: 90 s by default; quick lengths 60 / 90 / 120 / 180 s (tap the ring), **+15 / −15** while running, **Skip**. The last length chosen is remembered per exercise.
+- Starts automatically after a set is saved: 90 s by default; the pill shows the time and the full exercise name, and **Skip**; tap it for options: **−15 / +15** while running and quick lengths 60 / 90 / 120 / 180 s. The last length chosen is remembered per exercise.
 - Shown as a pill with a progress ring above the bottom bar on every screen.
 - Stored as start and end times, so it stays correct after the phone is locked or the app is in the background.
 - At 0 with the app open: a short beep and the pill flashes. **iPhone can’t alert you while the app is closed or the screen is locked** (the pill says so).
@@ -119,6 +119,7 @@ iPhone storage for web apps is "best effort": iOS may clear it under storage pre
 - **Automatic snapshots:** after every change to a client, session, workout or body weight, the app saves a snapshot inside itself and keeps the last 10. All sets logged for one client on one day count as one change (that day’s snapshot is updated), so a workout doesn’t push out older snapshots. Settings → **Restore a snapshot** restores one all-or-nothing (with **Undo last restore**). Snapshots stay on the phone, so they don't replace backup files.
 - **One-tap backup file:** "Back up now" opens the share sheet (choose Save to Files). If iPhone reports it was cancelled, the app asks "Did you save the file?" and only updates Last backup on Yes. **Download backup file** is a fallback.
 - **Reminder:** after **10 changes or 7 days** since the last backup file, whichever comes first, the banner turns orange; the app asks at every 10th change and once a day on opening.
+- **Never during training:** no backup popup while a rest timer runs or within 10 minutes of logging a set. A popup that comes due then waits until the Clients screen is shown, or the app is opened with no set logged in the last hour.
 - The app warns if it is open in Safari instead of the installed home-screen app.
 
 ### Backups and privacy
