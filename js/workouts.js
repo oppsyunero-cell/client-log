@@ -67,7 +67,7 @@ export function monthStats(workouts, unit, now = new Date()) {
   const month = today.slice(0, 7);
   const inMonth = workouts.filter((w) => w.date.startsWith(month) && w.date <= today);
   return {
-    sessions: inMonth.length,
+    sessions: new Set(inMonth.map((w) => w.date)).size, // one session per day (several on one day count once)
     sets: inMonth.reduce((n, w) => n + setCount(w), 0),
     volume: inMonth.reduce((v, w) => v + workoutVolume(w, unit), 0),
   };
@@ -114,17 +114,16 @@ const newestFirst = (a, b) => (a.date === b.date ? (b.createdAt || 0) - (a.creat
 export function loggedExercises(sessions, today = todayStr()) {
   const map = new Map();
   for (const w of pastSessions(sessions, today).sort(newestFirst)) {
-    const inThisSession = new Set(); // count each session once per exercise
     for (const e of w.exercises) {
       const key = exerciseKey(e.name);
-      if (!key || inThisSession.has(key)) continue;
-      inThisSession.add(key);
+      if (!key) continue;
       const cur = map.get(key);
-      if (!cur) map.set(key, { key, name: e.name.trim(), count: 1, lastDate: w.date });
-      else cur.count += 1;
+      if (!cur) map.set(key, { key, name: e.name.trim(), dates: new Set([w.date]), lastDate: w.date });
+      else cur.dates.add(w.date);
     }
   }
-  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+  // count = days it was done (one session per day)
+  return [...map.values()].map(({ dates, ...x }) => ({ ...x, count: dates.size })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // The date this exercise was last done (not counting future dates), or null for never.
@@ -137,17 +136,23 @@ export function lastDone(sessions, name, today = todayStr()) {
   return best;
 }
 
-// This exercise in every session up to today, newest first: [{ sessionId, date, unit, sets }].
-// If an exercise appears twice in one session, its sets are joined together.
+// This exercise on every day up to today, newest first: [{ sessionId, date, unit, sets }].
+// All its sets on one day are joined (one session per day), oldest first; sessionId is the
+// day's newest session. Sets from a session in another unit carry their own `unit`.
 export function exerciseHistory(sessions, name, today = todayStr()) {
   const key = exerciseKey(name);
-  const out = [];
-  for (const w of pastSessions(sessions, today).sort(newestFirst)) {
-    const matches = w.exercises.filter((e) => exerciseKey(e.name) === key);
-    if (matches.length) out.push({ sessionId: w.id, date: w.date, unit: w.unit, sets: matches.flatMap((e) => e.sets) });
+  const byDate = new Map();
+  for (const w of pastSessions(sessions, today).sort(oldestFirstByDay)) {
+    const sets = w.exercises.filter((e) => exerciseKey(e.name) === key).flatMap((e) => e.sets);
+    if (!sets.length && !w.exercises.some((e) => exerciseKey(e.name) === key)) continue;
+    const entry = byDate.get(w.date);
+    if (!entry) { byDate.set(w.date, { sessionId: w.id, date: w.date, unit: w.unit, sets: sets.map((s) => ({ ...s, unit: w.unit })) }); continue; }
+    entry.sessionId = w.id;
+    entry.sets.push(...sets.map((s) => ({ ...s, unit: w.unit })));
   }
-  return out;
+  return [...byDate.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
 }
+function oldestFirstByDay(a, b) { return a.date === b.date ? (a.createdAt || 0) - (b.createdAt || 0) : (a.date < b.date ? -1 : 1); }
 
 // Numbers for one session of one exercise, in the unit asked for.
 //   sets, reps (all sets), volume (reps × weight), perRep (volume ÷ reps of weighted sets).
@@ -159,7 +164,7 @@ export function exerciseNumbers(entry, unit) {
     if (s.reps != null) reps += s.reps;
     if (s.reps != null && s.weight != null) {
       weightedReps += s.reps;
-      volume += s.reps * convert(s.weight, entry.unit, unit);
+      volume += s.reps * convert(s.weight, s.unit || entry.unit, unit);
     }
   }
   return { sets: entry.sets.length, reps, volume, perRep: weightedReps ? volume / weightedReps : null };

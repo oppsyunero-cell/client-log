@@ -873,6 +873,21 @@ await test('Validation: set times must be real times; sets without one are fine'
   assert(!validateBackup(wrap(d)).ok, 'zero time rejected');
 });
 
+await test('Old days with several sessions count as one day (compare, month totals, exercise list)', () => {
+  const sessions = [
+    S('m', '2026-12-05', 'kg', [{ name: 'Squat', sets: [{ reps: 5, weight: 100 }] }], 10),
+    S('e', '2026-12-05', 'lb', [{ name: 'squat', sets: [{ reps: 5, weight: 220.46 }] }], 20),
+    S('p', '2026-12-01', 'kg', [{ name: 'Squat', sets: [{ reps: 5, weight: 90 }] }], 5),
+  ];
+  const h = exerciseHistory(sessions, 'Squat', '2026-12-06');
+  assertEqual(h.map((x) => [x.date, x.sessionId, x.sets.length]), [['2026-12-05', 'e', 2], ['2026-12-01', 'p', 1]], 'one entry per day');
+  const c = compareLatest(h, 'kg', '2026-12-06');
+  assert(c.sets.now === 2 && c.sets.before === 1, 'the latest day vs the day before, not two sessions of one day');
+  assert(Math.abs(c.volume.now - 1000) < 0.01 && c.volume.before === 450, 'sets in lb converted on their own');
+  assert(monthStats(sessions, 'kg', new Date(2026, 11, 6)).sessions === 2, 'month: 2 days, not 3 records');
+  assert(loggedExercises(sessions, '2026-12-06')[0].count === 2, 'exercise list: done on 2 days');
+});
+
 // Builds a database exactly as the previous version (before one-exercise-at-a-time) left it.
 function realisticV2Data() {
   const v1 = realisticV1Data();

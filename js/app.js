@@ -1677,7 +1677,6 @@ async function logNewSet(c, name, value) {
   }
   await db.putWithMeta('workouts', session, meta);
   closeOverlay();
-  unlockSound();
   await startRestTimer(name, c.id);
   await render();
   toast('Set saved');
@@ -2299,6 +2298,7 @@ async function onClick(e) {
   const fn = actions[name];
   if (!fn) return;
   e.preventDefault();
+  if (name === 'add-set-open' || name.startsWith('rest-')) unlockSound(); // during the tap (see onSubmit)
   if (LOGGER_ACTIONS.has(name) && !logger) return;
   if (PLAN_ACTIONS.has(name) && !planEdit) return;
   if (SLOW_ACTIONS.has(name)) {
@@ -2364,6 +2364,8 @@ function onKeyDown(e) {
 
 async function onSubmit(e) {
   e.preventDefault();
+  // iPhone only lets sound start during a tap, so unlock it now, before any saving (which waits).
+  if (e.target.dataset.form === 'set-sheet') unlockSound();
   if (busy) return;
   busy = true;
   try {
