@@ -106,7 +106,6 @@ async function start() {
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('Offline mode unavailable:', err));
   }
-  startedUp = true;
   maybeBackupPrompt('open').catch((err) => console.error(err));
 }
 
@@ -127,7 +126,6 @@ async function loadState() {
 const QUIET_AFTER_SET = 10 * 60 * 1000;
 const QUIET_ON_OPEN = 60 * 60 * 1000;
 let backupPromptOpen = false;
-let startedUp = false; // the Clients screen drawn while the app opens follows the 'open' rule
 
 function trainingNow(now = Date.now()) {
   return !!(rest && !rest.done) || (state.lastSetAt != null && now - state.lastSetAt < QUIET_AFTER_SET);
@@ -148,7 +146,6 @@ function recheckBackupLater() {
 async function maybeBackupPrompt(where) {
   if (where === 'clients' && trainingNow()) { recheckBackupLater(); return; }
   if (backupPromptOpen || trainingNow()) return;
-  if (where === 'clients' && !startedUp) return;
   if (where === 'open' && state.lastSetAt != null && Date.now() - state.lastSetAt < QUIET_ON_OPEN) return;
   if (overlayRoot.innerHTML || logger || planEdit) return; // never on top of a sheet or a form being filled in
   const { due, days } = currentBackupStatus();
