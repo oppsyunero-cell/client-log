@@ -6,8 +6,9 @@ import {
   APP_ID, FORMAT_VERSION, buildBackup, validateBackup, restoreBackup,
   undoLastImport, getImportSnapshotInfo, backupFileName, ValidationError,
 } from '../js/backup.js';
-import { convert, fmtWeight } from '../js/units.js';
+import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
 import { isDateStr } from '../js/util.js';
+import { latestWorkout, repeatWorkoutData } from '../js/workouts.js';
 
 const TEST_DB = 'client-log-test';
 const logEl = document.getElementById('log');
@@ -212,8 +213,94 @@ await test('Deleting a client removes only their records (and from the undo copy
   assert(!snap.backup.data.clients.some((c) => c.id === 'd-c1'), 'removed from undo copy');
 });
 
+// --- Codex finding 1 & 2: a failed restore must not leave anything half-changed ---
+
+await test('Failed restore keeps the data, the kg/lb setting and the earlier undo copy', async () => {
+  await freshDb();
+  const original = sampleData('orig');
+  await seed(original);
+  await db.setMeta('unit', 'kg');
+  await restoreBackup(throughFile(wrap(sampleData('a'), 'lb'))); // import A succeeds; undo copy = original
+  const undoBefore = await db.get('snapshots', 'before-import');
+  db.testHooks.failNextReplace = true;
+  let threw = false;
+  try { await restoreBackup(throughFile(wrap(sampleData('b'), 'kg'))); } catch { threw = true; }
+  assert(threw, 'the simulated failure should be reported');
+  assertEqual(await readAll(), sampleData('a'), 'data should still be import A');
+  assert((await db.getMeta('unit')) === 'lb', 'kg/lb setting should not change');
+  assertEqual(await db.get('snapshots', 'before-import'), undoBefore, 'undo copy from import A should be kept');
+  await undoLastImport();
+  assertEqual(await readAll(), original, 'undo should still bring back the original data');
+  assert((await db.getMeta('unit')) === 'kg', 'undo should bring back the original setting');
+});
+
+await test('Failed undo keeps the current data and the undo copy', async () => {
+  await freshDb();
+  const original = sampleData('orig');
+  await seed(original);
+  await restoreBackup(throughFile(wrap(sampleData('a'), 'lb')));
+  db.testHooks.failNextReplace = true;
+  let threw = false;
+  try { await undoLastImport(); } catch { threw = true; }
+  assert(threw, 'the simulated failure should be reported');
+  assertEqual(await readAll(), sampleData('a'), 'data should be unchanged');
+  assert((await db.getMeta('unit')) === 'lb', 'setting should be unchanged');
+  assert((await getImportSnapshotInfo()) !== null, 'undo copy should still be there');
+  await undoLastImport();
+  assertEqual(await readAll(), original, 'a second try should work');
+});
+
+// --- Codex finding 3: number boxes must never save a different number ---
+
+await test('Number boxes: "." and "," decimals accepted for weights', () => {
+  const ok = (text, value) => {
+    const r = parseNumberInput(text);
+    assert(r.ok && r.value === value, `"${text}" should be ${value}, got ${JSON.stringify(r)}`);
+  };
+  ok('72.5', 72.5); ok('72,5', 72.5); ok(' 80 ', 80); ok('0', 0); ok('102.25', 102.25); ok(',5', 0.5); ok('72.', 72);
+  assert(parseNumberInput('').ok && parseNumberInput('').value === null, 'empty box is allowed (no weight)');
+});
+
+await test('Number boxes: typos and units are rejected, not guessed', () => {
+  for (const text of ['72kg', '1O0', '-5', '1e3', '7 2', '72.5.1', '72,5,0', 'abc', '.', '+5', '½']) {
+    const r = parseNumberInput(text);
+    assert(!r.ok && r.error, `"${text}" should be rejected`);
+  }
+});
+
+await test('Number boxes: reps must be whole numbers', () => {
+  const r = parseNumberInput('8', { whole: true });
+  assert(r.ok && r.value === 8, '8 is fine');
+  for (const text of ['5.5', '5,5', '8 reps', '-1', '1e2']) {
+    const bad = parseNumberInput(text, { whole: true });
+    assert(!bad.ok && /Whole number/.test(bad.error), `"${text}" should be rejected for reps`);
+  }
+});
+
+// --- Repeat last workout ---
+
+await test('Repeat last workout: picks the most recent and makes an independent copy', () => {
+  const data = sampleData('r');
+  const older = { ...data.workouts[0], id: 'old', date: '2026-11-01' };
+  const sameDayEarlier = { ...data.workouts[0], id: 'early', date: '2026-12-04', createdAt: 10 };
+  const sameDayLater = { ...data.workouts[0], id: 'late', date: '2026-12-04', createdAt: 20, note: 'Heavy day' };
+  const last = latestWorkout([older, sameDayLater, sameDayEarlier]);
+  assert(last.id === 'late', 'latest date, then the one saved last');
+  const copy = repeatWorkoutData(last, '2026-12-06');
+  assert(copy.date === '2026-12-06', 'date is today');
+  assert(copy.note === '', 'note starts empty');
+  assert(copy.unit === last.unit, 'same unit');
+  assert(!('id' in copy) && !('clientId' in copy), 'not linked to the old workout');
+  assertEqual(copy.exercises, last.exercises, 'same exercises, sets, reps and weights');
+  copy.exercises[0].sets[0].weight = 999;
+  copy.exercises[0].name = 'Changed';
+  assert(last.exercises[0].sets[0].weight === 100 && last.exercises[0].name === 'Squat', 'original unchanged');
+  assert(latestWorkout([]) === null, 'no workouts -> nothing to repeat');
+});
+
 // ---------------------------------------------------------------------------
 
+db.testHooks.failNextReplace = false;
 await freshDb();
 db.closeDB();
 const failed = results.filter((r) => !r).length;

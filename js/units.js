@@ -23,6 +23,22 @@ export function fmtWeight(value, from, to = from) {
   return `${fmtNum(v, from === to ? 2 : 1)} ${to}`;
 }
 
+// Reads what was typed into a number box. The WHOLE entry must be a number,
+// so a typo never turns into a different saved value.
+//   weights:  "72.5" and "72,5" both mean 72.5
+//   reps:     whole numbers only ({ whole: true })
+// Returns { ok: true, value } (value is null for an empty box) or { ok: false, error }.
+export function parseNumberInput(text, { whole = false } = {}) {
+  const t = String(text ?? '').trim();
+  if (t === '') return { ok: true, value: null };
+  if (whole) {
+    if (!/^\d+$/.test(t)) return { ok: false, error: 'Whole number only, e.g. 8' };
+    return { ok: true, value: parseInt(t, 10) };
+  }
+  if (!/^(\d+([.,]\d*)?|[.,]\d+)$/.test(t)) return { ok: false, error: 'Numbers only, e.g. 72.5' };
+  return { ok: true, value: parseFloat(t.replace(',', '.')) };
+}
+
 // How much the − / + buttons change the weight.
 export function weightStep(unit) {
   return unit === 'kg' ? 2.5 : 5;

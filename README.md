@@ -93,8 +93,9 @@ Data you enter in the computer preview stays in that browser only.
 | `js/app.js` | All screens and what happens when you tap things |
 | `js/db.js` | Saving and loading data on the phone (IndexedDB) |
 | `js/backup.js` | Export, import checks, all-or-nothing restore, undo |
-| `js/units.js` | kg / lb conversion for display |
+| `js/units.js` | kg / lb conversion for display, and strict number-box checking |
 | `js/util.js` | Small helpers for dates and safe text |
+| `js/workouts.js` | "Repeat last workout" helpers |
 | `sw.js` | Service worker: keeps the app working offline |
 | `manifest.webmanifest` | App name, icon and colours for "Add to Home Screen" |
 | `icons/` | App icons (made by `tools/make-icons.mjs`) |

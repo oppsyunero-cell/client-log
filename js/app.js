@@ -16,7 +16,8 @@ import {
   esc, newId, todayStr, isDateStr, formatDate, formatDateShort, formatDateTime,
   daysSinceTimestamp, relativeDate,
 } from './util.js';
-import { UNITS, convert, fmtNum, fmtWeight, weightStep } from './units.js';
+import { UNITS, convert, fmtNum, fmtWeight, weightStep, parseNumberInput } from './units.js';
+import { latestWorkout, repeatWorkoutData } from './workouts.js';
 
 const APP_VERSION = '1.0.0';
 const BACKUP_PROMPT_EVERY = 5; // workouts
@@ -40,6 +41,7 @@ const state = {
 };
 
 let logger = null;       // the workout currently being logged
+let pendingRepeat = null; // a copied workout waiting to open in the logger
 let draftTimer = null;
 let clientSummaries = null;
 let renderCount = 0;
@@ -357,6 +359,7 @@ async function viewClientProfile(id) {
       <a class="btn primary" href="#/workout/new">Log workout</a>
       <a class="btn secondary" href="#/bodyweight/new">Add body weight</a>
     </div>
+    ${workouts.length ? repeatButton(workouts[0]) : ''}
     <h2>Recent workouts</h2>
     ${workouts.length
       ? workouts.slice(0, 3).map(workoutCard).join('') + (workouts.length > 3 ? `<a class="btn ghost block" href="#/workouts">See all ${workouts.length} workouts</a>` : '')
@@ -424,9 +427,32 @@ async function viewWorkouts() {
   return `<div class="row-between"><h1>Workouts</h1><a class="btn primary small" href="#/workout/new">+ New workout</a></div>
     <p class="muted small">For ${esc(c.name)}</p>
     ${draft ? '<a class="notice" href="#/workout/new"><strong>Unsaved workout in progress.</strong> Tap to continue.</a>' : ''}
+    ${workouts.length ? repeatButton(workouts[0]) : ''}
     ${workouts.length
       ? workouts.map(workoutCard).join('')
       : `<div class="empty"><p>No workouts logged for ${esc(c.name)} yet.</p><a class="btn primary" href="#/workout/new">Log first workout</a></div>`}`;
+}
+
+function repeatButton(last) {
+  return `<button class="btn secondary block" data-action="repeat-last">
+    Repeat last workout <span class="hint">(${esc(formatDateShort(last.date))}: ${esc(workoutTitle(last))})</span></button>`;
+}
+
+// Opens a new workout pre-filled with a copy of the client's most recent one.
+async function repeatLastWorkout() {
+  const c = selectedClient();
+  if (!c) return;
+  const last = latestWorkout(await db.getByClient('workouts', c.id));
+  if (!last) { toast('No previous workout to repeat'); return; }
+  const key = draftKey(c.id, 'new');
+  if (await db.getMeta(key, null)) {
+    const ok = await confirmDialog('Replace unsaved workout?',
+      '<p>You have an unsaved workout in progress. Replace it with a copy of the last workout?</p>', 'Replace', true);
+    if (!ok) return;
+    await db.delMeta(key);
+  }
+  pendingRepeat = { clientId: c.id, data: repeatWorkoutData(last, todayStr()) };
+  await go('#/workout/new');
 }
 
 // ===================================================================
@@ -439,9 +465,12 @@ const blankExercise = () => ({ name: '', sets: [blankSet()] });
 async function viewLogger(workoutId) {
   let client;
   let existing = null;
+  let repeated = null;
   if (workoutId === 'new') {
     client = selectedClient();
     if (!client) return noClientView();
+    if (pendingRepeat && pendingRepeat.clientId === client.id) repeated = pendingRepeat.data;
+    pendingRepeat = null;
   } else {
     existing = await db.get('workouts', workoutId);
     if (!existing) return notFound('workout');
@@ -450,14 +479,15 @@ async function viewLogger(workoutId) {
     if (state.selectedId !== client.id) await selectClient(client.id);
   }
   const key = draftKey(client.id, existing ? existing.id : 'new');
-  const draft = await db.getMeta(key, null);
-  const data = draft || (existing
+  const draft = repeated ? null : await db.getMeta(key, null);
+  const data = repeated || draft || (existing
     ? JSON.parse(JSON.stringify({ date: existing.date, unit: existing.unit, note: existing.note || '', exercises: existing.exercises }))
     : { date: todayStr(), unit: state.unit, note: '', exercises: [blankExercise()] });
   const names = await exerciseNames();
-  const L = { key, clientId: client.id, existing, data, dirty: !!draft, saved: false };
+  const L = { key, clientId: client.id, existing, data, dirty: !!draft || !!repeated, saved: false };
   const html = `<div class="client-banner">Logging for: <strong>${esc(client.name)}</strong></div>
     <h1>${existing ? 'Edit workout' : 'New workout'}</h1>
+    ${repeated ? `<div class="notice">Copied from the workout on <strong>${esc(formatDate(repeated.repeatedFrom))}</strong>. Change any numbers, then save.</div>` : ''}
     ${draft ? '<div class="notice">Your unsaved changes were restored. <button class="link-btn" data-action="discard-draft">Discard them</button></div>' : ''}
     <label class="field"><span>Date</span><input type="date" data-field="date" value="${esc(data.date)}"></label>
     <div id="exercises">${exercisesHtml(data)}</div>
@@ -470,7 +500,7 @@ async function viewLogger(workoutId) {
       ${existing ? '<button class="btn danger-outline" data-action="delete-workout">Delete workout</button>' : ''}
     </div>
     <datalist id="exercise-names">${names.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>`;
-  return { html, after: () => { logger = L; } };
+  return { html, after: () => { logger = L; if (repeated) markDirty(); } };
 }
 
 // Every exercise name used before (for suggestions while typing).
@@ -499,28 +529,49 @@ function exercisesHtml(data) {
       ${ex.sets.length ? `<div class="set-grid set-head"><span>#</span><span>Reps</span><span>Weight (${esc(data.unit)})</span><span></span></div>` : ''}
       ${ex.sets.map((s, j) => `<div class="set-grid set-row">
         <span class="set-num">${j + 1}</span>
-        ${stepper(i, j, 'reps', s.reps, 'numeric')}
-        ${stepper(i, j, 'weight', s.weight, 'decimal')}
+        ${stepper(i, j, 'reps', s, 'numeric')}
+        ${stepper(i, j, 'weight', s, 'decimal')}
         <button class="icon-btn remove-set" data-action="remove-set" data-ex="${i}" data-set="${j}" aria-label="Remove set ${j + 1}">✕</button>
-      </div>`).join('')}
+      </div>
+      <div class="field-error set-error" id="err-${i}-${j}" aria-live="polite">${esc(setErrorText(s))}</div>`).join('')}
       <button class="btn small secondary" data-action="add-set" data-ex="${i}">+ Add set</button>
     </section>`).join('');
 }
 
-function stepper(i, j, field, value, mode) {
+// A set may carry `_raw`: text typed into a box that isn't a valid number yet.
+// It is kept (so the box still shows what was typed) but never saved to a workout.
+function stepper(i, j, field, set, mode) {
   const label = field === 'reps' ? 'reps' : 'weight';
+  const raw = set._raw?.[field];
   return `<div class="stepper">
     <button data-action="step" data-ex="${i}" data-set="${j}" data-k="${field}" data-d="-1" aria-label="Less ${label}">−</button>
-    <input type="text" inputmode="${mode}" data-field="${field}" data-ex="${i}" data-set="${j}" value="${numText(value)}" autocomplete="off" aria-label="Set ${j + 1} ${label}">
+    <input type="text" inputmode="${mode}" data-field="${field}" data-ex="${i}" data-set="${j}" value="${esc(raw ?? numText(set[field]))}"
+      autocomplete="off" aria-label="Set ${j + 1} ${label}" aria-describedby="err-${i}-${j}"${raw != null ? ' aria-invalid="true"' : ''}>
     <button data-action="step" data-ex="${i}" data-set="${j}" data-k="${field}" data-d="1" aria-label="More ${label}">+</button>
   </div>`;
 }
 
-function parseAmount(text, wholeNumber) {
-  const t = String(text).trim().replace(',', '.');
-  if (t === '') return null;
-  const n = wholeNumber ? parseInt(t, 10) : parseFloat(t);
-  return Number.isFinite(n) && n >= 0 ? n : null;
+function setErrorText(set) {
+  const parts = [];
+  if (set._raw?.reps != null) parts.push('Reps: whole number only, e.g. 8');
+  if (set._raw?.weight != null) parts.push('Weight: numbers only, e.g. 72.5');
+  return parts.join(' · ');
+}
+
+function setRaw(set, field, text) {
+  if (text == null) {
+    if (set._raw) {
+      delete set._raw[field];
+      if (!Object.keys(set._raw).length) delete set._raw;
+    }
+  } else {
+    set._raw = { ...set._raw, [field]: text };
+  }
+}
+
+function showSetError(i, j, set) {
+  const err = document.getElementById(`err-${i}-${j}`);
+  if (err) err.textContent = setErrorText(set);
 }
 
 function updateLoggerField(el) {
@@ -529,12 +580,24 @@ function updateLoggerField(el) {
   if (f === 'date') d.date = el.value;
   else if (f === 'note') d.note = el.value;
   else {
-    const ex = d.exercises[Number(el.dataset.ex)];
+    const i = Number(el.dataset.ex);
+    const ex = d.exercises[i];
     if (!ex) return;
     if (f === 'ex-name') ex.name = el.value;
     else {
-      const set = ex.sets[Number(el.dataset.set)];
-      if (set) set[f] = parseAmount(el.value, f === 'reps');
+      const j = Number(el.dataset.set);
+      const set = ex.sets[j];
+      if (!set) return;
+      const r = parseNumberInput(el.value, { whole: f === 'reps' });
+      if (r.ok) {
+        set[f] = r.value;
+        setRaw(set, f, null);
+        el.removeAttribute('aria-invalid');
+      } else {
+        setRaw(set, f, el.value);
+        el.setAttribute('aria-invalid', 'true');
+      }
+      showSetError(i, j, set);
     }
   }
   markDirty();
@@ -567,15 +630,17 @@ function stepValue(el) {
   const step = k === 'reps' ? 1 : weightStep(logger.data.unit);
   const next = Math.max(0, Math.round(((set[k] ?? 0) + Number(el.dataset.d) * step) * 100) / 100);
   set[k] = next;
+  setRaw(set, k, null);
   const input = main.querySelector(`input[data-field="${k}"][data-ex="${i}"][data-set="${j}"]`);
-  if (input) input.value = numText(next);
+  if (input) { input.value = numText(next); input.removeAttribute('aria-invalid'); }
+  showSetError(i, j, set);
   markDirty();
 }
 
 function addSet(i) {
   const ex = logger.data.exercises[i];
   const last = ex.sets[ex.sets.length - 1];
-  ex.sets.push(last ? { ...last } : blankSet()); // copies the previous set's numbers
+  ex.sets.push(last ? { reps: last.reps, weight: last.weight } : blankSet()); // copies the previous set's numbers
   redrawExercises();
   markDirty();
 }
@@ -609,6 +674,12 @@ async function saveWorkout() {
   const L = logger;
   const d = L.data;
   if (!isDateStr(d.date)) { toast('Please choose a date'); return; }
+  if (d.exercises.some((e) => e.sets.some((s) => s._raw))) {
+    toast('Fix the highlighted boxes first');
+    const bad = main.querySelector('input[aria-invalid="true"]');
+    if (bad) { bad.focus(); bad.scrollIntoView({ block: 'center' }); }
+    return;
+  }
   const exercises = d.exercises
     .map((e) => ({ name: e.name.trim(), sets: e.sets.filter((s) => s.reps != null || s.weight != null).map((s) => ({ reps: s.reps, weight: s.weight })) }))
     .filter((e) => e.name || e.sets.length);
@@ -695,12 +766,13 @@ async function viewBodyWeightForm(id) {
       <div class="field">
         <label for="bw-weight">Body weight</label>
         <div class="weight-row">
-          <input id="bw-weight" type="text" inputmode="decimal" name="weight" value="${entry ? esc(String(entry.weight)) : ''}" placeholder="e.g. 72.5" autocomplete="off">
+          <input id="bw-weight" type="text" inputmode="decimal" name="weight" value="${entry ? esc(String(entry.weight)) : ''}" placeholder="e.g. 72.5" autocomplete="off" aria-describedby="bw-weight-error">
           <div class="segmented" role="group" aria-label="Unit">
             ${UNITS.map((u) => `<button type="button" data-action="pick-unit" data-unit="${u}" class="${u === unit ? 'on' : ''}">${u}</button>`).join('')}
           </div>
           <input type="hidden" name="unit" value="${unit}">
         </div>
+        <div class="field-error" id="bw-weight-error" aria-live="polite"></div>
       </div>
       <label class="field"><span>Note <span class="hint">optional</span></span>
         <input type="text" name="note" value="${esc(entry?.note || '')}" placeholder="e.g. Morning, before breakfast" autocomplete="off"></label>
@@ -709,13 +781,33 @@ async function viewBodyWeightForm(id) {
     ${entry ? `<button class="btn danger-outline block" data-action="delete-bodyweight" data-id="${esc(entry.id)}">Delete this entry</button>` : ''}`;
 }
 
+// Returns a short message if the body-weight box is wrong, or '' if it's fine.
+// While typing, an empty box isn't flagged; on Save it is.
+function bodyWeightError(text, saving) {
+  const r = parseNumberInput(text);
+  if (!r.ok) return r.error;
+  if (r.value == null) return saving ? 'Enter a body weight' : '';
+  if (r.value <= 0) return 'Must be more than 0';
+  if (r.value > 1000) return 'That looks too high. Check the number.';
+  return '';
+}
+
+function showBodyWeightError(input, message) {
+  document.getElementById('bw-weight-error').textContent = message;
+  if (message) input.setAttribute('aria-invalid', 'true');
+  else input.removeAttribute('aria-invalid');
+}
+
 async function saveBodyWeight(form) {
   const fd = new FormData(form);
   const date = String(fd.get('date') || '');
-  const weight = parseAmount(fd.get('weight'), false);
   const unit = String(fd.get('unit'));
   if (!isDateStr(date)) { toast('Please choose a date'); return; }
-  if (!weight || weight <= 0 || weight > 1000) { toast('Please enter a body weight'); form.elements.weight.focus(); return; }
+  const weightInput = form.elements.weight;
+  const problem = bodyWeightError(weightInput.value, true);
+  showBodyWeightError(weightInput, problem);
+  if (problem) { weightInput.focus(); return; }
+  const weight = parseNumberInput(weightInput.value).value;
   const id = form.dataset.id;
   const existing = id ? await db.get('bodyweights', id) : null;
   const now = Date.now();
@@ -1085,6 +1177,7 @@ const actions = {
     group.querySelectorAll('[data-action="pick-unit"]').forEach((b) => b.classList.toggle('on', b === el));
   },
   'delete-bodyweight': (el) => deleteBodyWeight(el.dataset.id),
+  'repeat-last': () => repeatLastWorkout(),
   // Workout logger
   'add-exercise': () => addExercise(),
   'remove-exercise': (el) => removeExercise(Number(el.dataset.ex)),
@@ -1098,7 +1191,7 @@ const actions = {
 };
 
 const LOGGER_ACTIONS = new Set(['add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
-const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight']);
+const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'repeat-last']);
 
 async function onClick(e) {
   const el = e.target.closest('[data-action]');
@@ -1124,6 +1217,8 @@ function onInput(e) {
     document.getElementById('client-list').innerHTML = clientListHtml();
   } else if (el.id === 'switcher-search') {
     document.getElementById('switcher-list').innerHTML = switcherListHtml(el.value);
+  } else if (el.id === 'bw-weight') {
+    showBodyWeightError(el, bodyWeightError(el.value, false));
   } else if (logger && el.dataset.field) {
     updateLoggerField(el);
   }

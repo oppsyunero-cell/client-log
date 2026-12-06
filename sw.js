@@ -8,7 +8,7 @@
 // If you add, rename or remove an app file, update APP_FILES and bump CACHE (v1 -> v2).
 // This only affects the app's code. Client data lives in IndexedDB and is never touched here.
 
-const CACHE = 'client-log-v1';
+const CACHE = 'client-log-v2';
 const APP_FILES = [
   './',
   './index.html',
@@ -18,6 +18,7 @@ const APP_FILES = [
   './js/backup.js',
   './js/units.js',
   './js/util.js',
+  './js/workouts.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

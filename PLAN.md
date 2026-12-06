@@ -36,6 +36,7 @@ Clients do not log in. No accounts, no backend server. Installable web app (PWA)
 ### Workouts tab (for the selected client)
 - Workout history, newest first. Tap one to view or edit it.
 - **+ New workout** starts a blank workout.
+- **Repeat last workout** (also on the client profile) opens a new workout pre-filled with the client's most recent exercises, sets, reps and weights, dated today.
 
 ### Workout logger
 - A banner that stays at the top: "Logging for: **Sarah M.**"
@@ -43,6 +44,7 @@ Clients do not log in. No accounts, no backend server. Installable web app (PWA)
 - One card per exercise. The name field suggests exercise names used before.
 - Each set is one row: **reps** and **weight**, with large − / + buttons.
 - **+ Add set** copies the previous set's numbers. 🗑 removes a set or exercise.
+- Number boxes accept "." or "," as the decimal point (weights only); reps are whole numbers. An invalid entry shows a short message next to the box and blocks saving. It is never guessed or changed.
 - **+ Add exercise**, optional note, **Save**.
 - A draft is kept while typing, so an accidental refresh loses nothing.
 
@@ -93,7 +95,7 @@ iPhone storage for web apps is "best effort": iOS may clear it under storage pre
 ### Import (restore)
 1. **Validate the whole file first**: correct app and format version, every record has the required fields, dates and numbers are valid, no duplicate IDs, every workout and weigh-in points to a client in the file. If anything is wrong, nothing changes and the problems are listed.
 2. **Auto-save current data**: a copy of what's on the phone is saved inside the app before restoring (**Undo last import** in Settings brings it back).
-3. **All-or-nothing restore**: everything is replaced in a single database transaction. If any step fails, the phone keeps its existing data untouched.
+3. **All-or-nothing restore**: the data, the kg/lb setting and the new undo copy are all saved in a single database transaction. If any step fails, the phone keeps its existing data, setting and previous undo copy untouched. Undo works the same way.
 
 ### Testing
 - `tests/` contains a test page that runs in a browser against a separate test database. It checks: validation rejects bad files, export → restore round-trip gives identical data, a failed restore leaves existing data unchanged, Undo last import works, client records stay separate, and unit conversion.
@@ -106,7 +108,7 @@ iPhone storage for web apps is "best effort": iOS may clear it under storage pre
 ## 6. Later (v2)
 
 - Workout templates.
-- Copy / repeat a previous workout.
+- Copy any earlier workout (v1 can repeat the most recent one).
 - Charts for body weight and exercise progress.
 - Sample data (clearly labelled, removable).
 - Possibly: encrypted backups.

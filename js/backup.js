@@ -166,15 +166,18 @@ export class ValidationError extends Error {
 
 // Restore in three steps:
 //   1. Check the whole file. If anything is wrong, stop. Nothing changes.
-//   2. Save a copy of what's on the phone now (for "Undo last import").
-//   3. Replace everything in one all-or-nothing transaction.
+//   2. Read a copy of what's on the phone now (for "Undo last import").
+//   3. In ONE all-or-nothing transaction: replace the data, save the kg/lb setting,
+//      and store that copy. If any part fails, none of it happens, so the
+//      previous undo copy and setting are kept too.
 export async function restoreBackup(obj) {
   const v = validateBackup(obj);
   if (!v.ok) throw new ValidationError(v.errors);
   const current = await buildBackup();
-  await db.put('snapshots', { id: SNAPSHOT_ID, createdAt: Date.now(), backup: current });
-  await db.replaceAll(v.data);
-  if (v.unit) await db.setMeta('unit', v.unit);
+  await db.replaceAll(v.data, {
+    unit: v.unit,
+    snapshot: { id: SNAPSHOT_ID, createdAt: Date.now(), backup: current },
+  });
   return v.counts;
 }
 
@@ -189,7 +192,6 @@ export async function getImportSnapshotInfo() {
 export async function undoLastImport() {
   const snap = await db.get('snapshots', SNAPSHOT_ID);
   if (!snap) throw new Error('There is no import to undo.');
-  await db.replaceAll(snap.backup.data);
-  if (UNITS.includes(snap.backup.settings?.unit)) await db.setMeta('unit', snap.backup.settings.unit);
-  await db.del('snapshots', SNAPSHOT_ID);
+  const unit = UNITS.includes(snap.backup.settings?.unit) ? snap.backup.settings.unit : null;
+  await db.replaceAll(snap.backup.data, { unit, deleteSnapshot: SNAPSHOT_ID });
 }

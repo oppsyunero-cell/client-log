@@ -145,12 +145,20 @@ export async function deleteClientCascade(clientId) {
   await done;
 }
 
+// Only used by the automated tests, to prove that a failure part-way through
+// a restore leaves everything exactly as it was. Never switched on in the app.
+export const testHooks = { failNextReplace: false };
+
 // Replaces ALL clients, workouts and body weights in a single transaction.
 // If anything goes wrong part-way, the database rolls back and keeps the old data.
+// Everything that belongs to the same restore is done in this one transaction too:
+//   unit            the kg/lb setting from the backup (if any)
+//   snapshot        the new "before import" copy, for Undo last import
+//   deleteSnapshot  removes the undo copy (after a successful undo)
 // Unsaved workout drafts are cleared too, since they may not match the new data.
-export async function replaceAll(data) {
+export async function replaceAll(data, { unit = null, snapshot = null, deleteSnapshot = null } = {}) {
   const d = await openDB();
-  const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'meta'], 'readwrite');
+  const tx = d.transaction(['clients', 'workouts', 'bodyweights', 'meta', 'snapshots'], 'readwrite');
   const done = finished(tx);
   try {
     for (const s of ['clients', 'workouts', 'bodyweights']) {
@@ -158,7 +166,15 @@ export async function replaceAll(data) {
       store.clear();
       for (const rec of data[s]) store.put(rec);
     }
-    tx.objectStore('meta').delete(IDBKeyRange.bound('draft:', 'draft:￿'));
+    const meta = tx.objectStore('meta');
+    meta.delete(IDBKeyRange.bound('draft:', 'draft:￿'));
+    if (unit) meta.put({ key: 'unit', value: unit });
+    if (snapshot) tx.objectStore('snapshots').put(snapshot);
+    if (deleteSnapshot) tx.objectStore('snapshots').delete(deleteSnapshot);
+    if (testHooks.failNextReplace) {
+      testHooks.failNextReplace = false;
+      throw new Error('Simulated failure (test only)');
+    }
   } catch (err) {
     try { tx.abort(); } catch { /* already aborted */ }
     await done.catch(() => {});
