@@ -456,6 +456,19 @@ await test('Snapshots: a starting point is saved on opening, so the first change
   assert((await db.count('workouts')) === sampleData('s').workouts.length, 'deleted workout is back');
 });
 
+await test('Snapshots: when storage is full, old snapshots are cleared to make room', async () => {
+  await freshDb();
+  await seed(sampleData('f'));
+  for (let i = 1; i <= 10; i++) await takeAutoSnapshot(`Change ${i}`);
+  db.testHooks.quotaFullOnce = true;
+  await takeAutoSnapshot('Newest');
+  assert(!db.testHooks.quotaFullOnce, 'storage-full path was exercised');
+  const list = await listAutoSnapshots();
+  assert(list[0].reason === 'Newest', 'newest snapshot saved after making room');
+  assert(list.length <= 10, 'never more than 10');
+  assert(list.length >= 5, 'only the older ones were cleared');
+});
+
 await test('Snapshots are never included in backup files', async () => {
   await freshDb();
   await seed(sampleData('x'));

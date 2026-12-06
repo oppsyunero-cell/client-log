@@ -157,24 +157,47 @@ export async function deleteClientCascade(clientId) {
   await done;
 }
 
-// Saves an automatic snapshot and deletes the oldest ones beyond `keep`, in one transaction.
+// Saves an automatic snapshot so that at most `keep` are kept. The oldest ones are
+// deleted FIRST, to make room. If the phone's storage is still full, the older half of
+// the remaining snapshots is deleted on its own and the save is tried once more.
 export async function addAutoSnapshot(snap, keep) {
-  const d = await openDB();
-  const tx = d.transaction('snapshots', 'readwrite');
-  const done = finished(tx);
-  const store = tx.objectStore('snapshots');
-  store.put(snap);
-  const req = store.getAll();
-  req.onsuccess = () => {
-    const autos = req.result.filter((s) => s.kind === 'auto').sort((a, b) => b.createdAt - a.createdAt);
-    for (const old of autos.slice(keep)) store.delete(old.id);
-  };
-  await done;
+  try {
+    await putSnapshotKeeping(snap, keep - 1);
+  } catch (err) {
+    if (err?.name !== 'QuotaExceededError') throw err;
+    await putSnapshotKeeping(null, Math.floor((keep - 1) / 2)); // free space only
+    await putSnapshotKeeping(snap, keep - 1);
+  }
+}
+
+function putSnapshotKeeping(snap, keepOld) {
+  return openDB().then((d) => {
+    const tx = d.transaction('snapshots', 'readwrite');
+    const done = finished(tx);
+    const store = tx.objectStore('snapshots');
+    let simulatedFull = false;
+    const req = store.getAll();
+    req.onsuccess = () => {
+      const autos = req.result.filter((s) => s.kind === 'auto').sort((a, b) => b.createdAt - a.createdAt);
+      for (const old of autos.slice(keepOld)) store.delete(old.id);
+      if (!snap) return;
+      if (testHooks.quotaFullOnce) {
+        testHooks.quotaFullOnce = false;
+        simulatedFull = true;
+        tx.abort(); // like a "storage full" failure: nothing in this step is saved
+        return;
+      }
+      store.put(snap);
+    };
+    return done.catch((err) => {
+      throw simulatedFull ? new DOMException('Storage full (test only)', 'QuotaExceededError') : err;
+    });
+  });
 }
 
 // Only used by the automated tests, to prove that a failure part-way through
 // a restore leaves everything exactly as it was. Never switched on in the app.
-export const testHooks = { failNextReplace: false };
+export const testHooks = { failNextReplace: false, quotaFullOnce: false };
 
 // Replaces ALL clients, workouts and body weights in a single transaction.
 // If anything goes wrong part-way, the database rolls back and keeps the old data.
