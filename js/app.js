@@ -2527,7 +2527,10 @@ const actions = {
   'swipe-delete': (el) => { openRow = null; return swipeDelete(el.closest('.swipe')); },
   'swipe-repeat': (el) => { openRow = null; return swipeRepeat(el.closest('.swipe')); },
   'reload-app': async () => {
-    clearTimeout(draftTimer); // an unsaved session form is kept as a draft first
+    // Nothing typed may be lost by reloading:
+    if (overlayRoot.innerHTML) { toast('Save or close the open box first, then tap Update'); return; } // set box, dialog...
+    if (!(await confirmLeavePlan())) return; // unsaved workout edits: asks "Discard changes?"
+    clearTimeout(draftTimer); // an unsaved session form is kept as a draft
     if (logger && logger.dirty && !logger.saved) await db.setMeta(logger.key, logger.data);
     location.reload();
   },
