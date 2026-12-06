@@ -11,7 +11,7 @@ import * as db from './db.js';
 import {
   buildBackup, backupToFile, shareableFile, shareFile, downloadFile, markBackedUp, validateBackup,
   restoreBackup, undoLastImport, getImportSnapshotInfo, backupStatus, takeAutoSnapshot,
-  listAutoSnapshots, restoreAutoSnapshot, REMIND_AFTER_CHANGES, AUTO_SNAPSHOT_LIMIT,
+  listAutoSnapshots, restoreAutoSnapshot, ensureBaselineSnapshot, REMIND_AFTER_CHANGES, AUTO_SNAPSHOT_LIMIT,
 } from './backup.js';
 import {
   esc, newId, todayStr, isDateStr, formatDate, formatDateShort, formatDateTime,
@@ -63,6 +63,11 @@ async function start() {
   } catch (err) {
     main.innerHTML = `<div class="notice danger"><strong>The app couldn't open its storage on this device.</strong><br>${esc(err.message)}</div>`;
     return;
+  }
+  try {
+    await ensureBaselineSnapshot();
+  } catch (err) {
+    console.error('Starting snapshot not saved', err);
   }
   await checkStorage();
   updateDock();
@@ -788,7 +793,7 @@ function clientName(id) {
   return state.clients.find((c) => c.id === id)?.name || 'client';
 }
 
-// Runs after every saved change to a client, workout or body weight:
+// Runs after every saved change to a client, workout or body weight, and after any restore:
 //  1. saves an automatic snapshot inside the app (the newest 10 are kept),
 //  2. counts the change, and every 10 changes asks for an external backup.
 async function afterChange(reason, clientId = null) {
@@ -1227,6 +1232,7 @@ async function restoreSnapshot(id) {
   updateDock();
   toast('Snapshot restored');
   await go('#/clients');
+  await afterChange('Snapshot restored');
 }
 
 async function importBackup(input) {
@@ -1264,6 +1270,7 @@ async function importBackup(input) {
   updateDock();
   toast('Backup restored');
   await go('#/clients');
+  await afterChange('Backup file restored');
 }
 
 async function undoImport() {
@@ -1283,6 +1290,7 @@ async function undoImport() {
   updateDock();
   toast('Restore undone');
   await go('#/clients');
+  await afterChange('Restore undone');
 }
 
 // ===================================================================

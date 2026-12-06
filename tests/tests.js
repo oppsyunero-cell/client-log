@@ -5,7 +5,7 @@ import * as db from '../js/db.js';
 import {
   APP_ID, FORMAT_VERSION, buildBackup, validateBackup, restoreBackup,
   undoLastImport, getImportSnapshotInfo, backupFileName, ValidationError,
-  takeAutoSnapshot, listAutoSnapshots, restoreAutoSnapshot, backupStatus, markBackedUp,
+  takeAutoSnapshot, listAutoSnapshots, restoreAutoSnapshot, backupStatus, markBackedUp, ensureBaselineSnapshot,
 } from '../js/backup.js';
 import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
 import { isDateStr, relativeDate } from '../js/util.js';
@@ -441,6 +441,19 @@ await test('Snapshots: deleting a client also wipes their name from snapshot lab
   assert(list.length === 3, 'all 3 snapshots kept');
   for (const s of list) assert(!s.reason.includes('Alice'), `name gone from label "${s.reason}"`);
   assert(list.some((s) => s.reason === 'Workout logged: q Ben'), 'other client\'s label kept');
+});
+
+await test('Snapshots: a starting point is saved on opening, so the first change can be undone', async () => {
+  await freshDb();
+  assert(!(await ensureBaselineSnapshot()), 'no starting point when there is no data');
+  await seed(sampleData('s'));
+  assert(await ensureBaselineSnapshot(), 'starting point saved');
+  assert(!(await ensureBaselineSnapshot()), 'only once');
+  await db.del('workouts', (await db.getAll('workouts'))[0].id); // the first accidental deletion
+  await takeAutoSnapshot('Workout deleted');
+  const start = (await listAutoSnapshots()).find((x) => x.reason.startsWith('Starting point'));
+  await restoreAutoSnapshot(start.id);
+  assert((await db.count('workouts')) === sampleData('s').workouts.length, 'deleted workout is back');
 });
 
 await test('Snapshots are never included in backup files', async () => {

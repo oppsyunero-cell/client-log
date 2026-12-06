@@ -102,6 +102,17 @@ export async function takeAutoSnapshot(reason, clientId = null) {
   await db.addAutoSnapshot({ id: `auto-${createdAt}`, kind: 'auto', createdAt, reason, clientId, backup }, AUTO_SNAPSHOT_LIMIT);
 }
 
+// When the app opens: if there is data but no automatic snapshot yet (e.g. right after
+// updating the app), save one now, so the very first change can still be undone.
+export async function ensureBaselineSnapshot() {
+  const snaps = await db.getAll('snapshots');
+  if (snaps.some((s) => s.kind === 'auto')) return false;
+  const [cc, wc, bc] = await Promise.all([db.count('clients'), db.count('workouts'), db.count('bodyweights')]);
+  if (cc + wc + bc === 0) return false;
+  await takeAutoSnapshot('Starting point (app opened)');
+  return true;
+}
+
 const countsOf = (data) => ({ clients: data.clients.length, workouts: data.workouts.length, bodyweights: data.bodyweights.length });
 
 // Newest first: [{ id, createdAt, reason, counts }]
