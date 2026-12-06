@@ -7,8 +7,10 @@ import {
   undoLastImport, getImportSnapshotInfo, backupFileName, ValidationError,
 } from '../js/backup.js';
 import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
-import { isDateStr } from '../js/util.js';
-import { latestWorkout, repeatWorkoutData } from '../js/workouts.js';
+import { isDateStr, relativeDate } from '../js/util.js';
+import {
+  latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
+} from '../js/workouts.js';
 
 const TEST_DB = 'client-log-test';
 const logEl = document.getElementById('log');
@@ -307,6 +309,59 @@ await test('Repeat last workout: picks the most recent and makes an independent 
   copy.exercises[0].name = 'Changed';
   assert(last.exercises[0].sets[0].weight === 100 && last.exercises[0].name === 'Squat', 'original unchanged');
   assert(latestWorkout([]) === null, 'no workouts -> nothing to repeat');
+});
+
+// --- Restyle: list dates, volume, month groups, stats, week strip ---
+
+await test('Short relative dates: Today, Yesterday, 3d ago, 2w ago', () => {
+  const now = new Date(2026, 11, 6); // Sun 6 Dec 2026
+  const cases = { '2026-12-06': 'Today', '2026-12-05': 'Yesterday', '2026-12-03': '3d ago', '2026-11-29': '1w ago', '2026-11-22': '2w ago', '2026-10-10': '8w ago' };
+  for (const [date, want] of Object.entries(cases)) assert(relativeDate(date, now) === want, `${date} -> ${relativeDate(date, now)}, want ${want}`);
+  assert(/Sep/.test(relativeDate('2026-09-01', now)), 'older dates show the date');
+});
+
+await test('Volume: reps × weight over all sets, converted to the chosen unit', () => {
+  const w = { unit: 'kg', exercises: [
+    { name: 'Squat', sets: [{ reps: 5, weight: 100 }, { reps: 5, weight: 102.5 }] },
+    { name: 'Push-up', sets: [{ reps: 20, weight: null }] },
+    { name: 'Hold', sets: [{ reps: null, weight: 40 }] },
+  ] };
+  assert(workoutVolume(w, 'kg') === 1012.5, `got ${workoutVolume(w, 'kg')}`);
+  assert(Math.abs(workoutVolume(w, 'lb') - 1012.5 / 0.45359237) < 1e-9, 'converted to lb');
+  assert(workoutVolume({ unit: 'lb', exercises: [] }, 'kg') === 0, 'empty workout = 0');
+});
+
+await test('Workouts grouped by month, newest first', () => {
+  const ws = [{ date: '2026-12-06' }, { date: '2026-12-01' }, { date: '2026-11-30' }, { date: '2025-11-02' }];
+  const groups = groupByMonth(ws);
+  assertEqual(groups.map((g) => g.label), ['December 2026', 'November 2026', 'November 2025']);
+  assertEqual(groups.map((g) => g.items.length), [2, 1, 1]);
+});
+
+await test('Stats count only this calendar month', () => {
+  const now = new Date(2026, 11, 6);
+  const ws = [
+    { date: '2026-12-01', unit: 'kg', exercises: [{ name: 'A', sets: [{ reps: 10, weight: 50 }, { reps: 10, weight: 50 }] }] },
+    { date: '2026-12-06', unit: 'kg', exercises: [{ name: 'B', sets: [{ reps: 5, weight: 100 }] }] },
+    { date: '2026-11-30', unit: 'kg', exercises: [{ name: 'C', sets: [{ reps: 1, weight: 999 }] }] },
+  ];
+  assertEqual(monthStats(ws, 'kg', now), { sessions: 2, sets: 3, volume: 1500 });
+});
+
+await test('Week strip: Monday to Sunday, marks trained days, steps back by week', () => {
+  const now = new Date(2026, 11, 6); // a Sunday
+  assert(weekStart(now).getDate() === 30 && weekStart(now).getMonth() === 10, 'week starts Mon 30 Nov');
+  const days = weekStrip([{ date: '2026-12-01' }, { date: '2026-12-06' }, { date: '2026-11-24' }], 0, now);
+  assertEqual(days.map((d) => d.date), ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06']);
+  assertEqual(days.map((d) => d.trained), [false, true, false, false, false, false, true]);
+  assert(days[6].today && !days[5].today, 'today marked');
+  const lastWeek = weekStrip([{ date: '2026-11-24' }], -1, now);
+  assert(lastWeek[0].date === '2026-11-23' && lastWeek[1].trained, 'previous week');
+  const monday = weekStrip([], 0, new Date(2026, 11, 7));
+  assert(monday[0].date === '2026-12-07' && monday[0].today && monday[1].future, 'on a Monday the week starts today');
+  const ahead = weekStrip([{ date: '2026-12-09' }], 0, new Date(2026, 11, 7));
+  assert(ahead[2].future && !ahead[2].trained, 'a future-dated workout is not marked or counted as trained');
+  assert(ahead.filter((d) => d.trained).length === 0, 'session-day count excludes future dates');
 });
 
 // ---------------------------------------------------------------------------

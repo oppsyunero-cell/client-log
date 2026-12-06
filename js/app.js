@@ -17,14 +17,17 @@ import {
   daysSinceTimestamp, relativeDate,
 } from './util.js';
 import { UNITS, convert, fmtNum, fmtWeight, weightStep, parseNumberInput } from './units.js';
-import { latestWorkout, repeatWorkoutData } from './workouts.js';
+import {
+  latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
+} from './workouts.js';
 
 const APP_VERSION = '1.0.0';
 const BACKUP_PROMPT_EVERY = 5; // workouts
 const BACKUP_STALE_DAYS = 7;
 
 const main = document.getElementById('main');
-const chip = document.getElementById('client-chip');
+const clientSwitch = document.getElementById('client-switch');
+const dockAction = document.getElementById('dock-action');
 const overlayRoot = document.getElementById('overlay-root');
 const toastEl = document.getElementById('toast');
 
@@ -38,6 +41,7 @@ const state = {
   persist: 'unknown', // true | false | 'unsupported'
   search: '',
   showArchived: false,
+  weekOffset: 0,         // week strip on Progress: 0 = this week, -1 = last week...
 };
 
 let logger = null;       // the workout currently being logged
@@ -62,7 +66,7 @@ async function start() {
     return;
   }
   await checkStorage();
-  updateChip();
+  updateDock();
   document.addEventListener('click', onClick);
   document.addEventListener('input', onInput);
   document.addEventListener('change', onChange);
@@ -110,14 +114,40 @@ function selectedClient() {
 async function selectClient(id) {
   state.selectedId = id;
   await db.setMeta('selectedClientId', id);
-  updateChip();
+  updateDock();
 }
 
-function updateChip() {
+const CHEVRONS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9l5-5 5 5"/><path d="M7 15l5 5 5-5"/></svg>';
+
+function initials(name) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?';
+}
+
+// The bar above the tabs: current client on the left, and the green pill on the right.
+// The pill says "Log Workout", or "Save" while a workout is open in the logger.
+function updateDock() {
   const c = selectedClient();
-  chip.innerHTML = c
-    ? `<span class="dot"></span><span class="chip-name">${esc(c.name)}</span><span class="caret">▾</span>`
-    : '<span class="chip-name">Choose a client</span><span class="caret">▾</span>';
+  clientSwitch.innerHTML = c
+    ? `<span class="avatar" aria-hidden="true">${esc(initials(c.name))}</span><span class="name">${esc(c.name)}</span>${CHEVRONS}`
+    : `<span class="avatar" aria-hidden="true">?</span><span class="name none">Choose a client</span>${CHEVRONS}`;
+  if (logger) {
+    dockAction.textContent = 'Save';
+    dockAction.dataset.action = 'save-workout';
+  } else {
+    dockAction.textContent = 'Log Workout';
+    dockAction.dataset.action = 'log-workout';
+  }
+}
+
+// Green "Log Workout" pill: start a new workout for the current client.
+async function logWorkout() {
+  if (!selectedClient()) {
+    openSwitcher();
+    toast('Choose a client first');
+    return;
+  }
+  await go('#/workout/new');
 }
 
 // ===================================================================
@@ -154,7 +184,7 @@ async function render() {
       case 'workout': tab = 'workouts'; view = await viewLogger(parts[1] || 'new'); break;
       case 'progress': tab = 'progress'; view = await viewProgress(parts[1] || 'body', parts[2]); break;
       case 'bodyweight': tab = 'progress'; view = await viewBodyWeightForm(parts[1] || 'new'); break;
-      case 'settings': view = await viewSettings(); break;
+      case 'settings': tab = 'settings'; view = await viewSettings(); break;
       default: tab = 'clients'; view = await viewClients();
     }
   } catch (err) {
@@ -168,6 +198,7 @@ async function render() {
   if (location.hash !== lastHash) window.scrollTo(0, 0);
   lastHash = location.hash;
   if (after) after();
+  updateDock();
 }
 
 function notFound(what) {
@@ -179,8 +210,8 @@ function noClientView() {
     return `<div class="empty"><h1>No clients yet</h1><p>Add a client first, then you can log their workouts and progress.</p>
       <a class="btn primary" href="#/client/new">+ Add your first client</a></div>`;
   }
-  return `<div class="empty"><h1>Choose a client</h1><p>Pick which client you're working with.</p>
-    <button class="btn primary" data-action="open-switcher">Choose client</button></div>`;
+  return `<div class="empty"><h1>Choose a client</h1>
+    <p>Tap <strong>Choose a client</strong> in the bar at the bottom to pick who you're working with.</p></div>`;
 }
 
 // ---------- Shared bits ----------
@@ -195,14 +226,25 @@ function workoutTitle(w) {
 
 function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
 
-function workoutCard(w) {
-  const sets = w.exercises.reduce((n, e) => n + e.sets.length, 0);
-  const note = w.note ? ` · ${w.note.length > 60 ? w.note.slice(0, 60) + '…' : w.note}` : '';
-  return `<a class="card" href="#/workout/${encodeURIComponent(w.id)}">
-    <div class="card-title"><span>${esc(formatDate(w.date))}</span><span class="muted small">${esc(relativeDate(w.date))}</span></div>
-    <div>${esc(workoutTitle(w))}</div>
-    <div class="muted small">${plural(w.exercises.length, 'exercise')}, ${plural(sets, 'set')}${esc(note)}</div>
+// "4,250 kg" (whole number, in the preferred unit), or a dash when there's no weight.
+function fmtVolume(v) {
+  return v > 0 ? `${Math.round(v).toLocaleString('en-GB')} ${state.unit}` : '—';
+}
+
+// One workout as a list row: date + exercise count on the left, volume + relative date on the right.
+function workoutRow(w) {
+  const sets = setCount(w);
+  return `<a class="row" href="#/workout/${encodeURIComponent(w.id)}">
+    <div class="row-main">
+      <div class="row-title">${esc(formatDate(w.date))}</div>
+      <div class="row-sub">${plural(w.exercises.length, 'exercise')} · ${plural(sets, 'set')} · ${esc(workoutTitle(w))}</div>
+    </div>
+    <div class="row-side"><span class="volume">${esc(fmtVolume(workoutVolume(w, state.unit)))}</span><span class="date">${esc(relativeDate(w.date))}</span></div>
   </a>`;
+}
+
+function workoutList(workouts) {
+  return `<div class="list">${workouts.map(workoutRow).join('')}</div>`;
 }
 
 function bodyWeightRow(b, older) {
@@ -213,10 +255,17 @@ function bodyWeightRow(b, older) {
     if (r !== 0) change = `<span class="${r > 0 ? 'change-up' : 'change-down'} small">${r > 0 ? '+' : '−'}${fmtNum(Math.abs(r), 1)} ${state.unit}</span>`;
     else change = '<span class="muted small">no change</span>';
   }
-  return `<a class="card" href="#/bodyweight/${encodeURIComponent(b.id)}">
-    <div class="list-row"><strong>${esc(fmtWeight(b.weight, b.unit, state.unit))}</strong>${change}</div>
-    <div class="muted small">${esc(formatDate(b.date))}${b.note ? ' · ' + esc(b.note) : ''}</div>
+  return `<a class="row" href="#/bodyweight/${encodeURIComponent(b.id)}">
+    <div class="row-main">
+      <div class="row-title">${esc(fmtWeight(b.weight, b.unit, state.unit))}</div>
+      <div class="row-sub">${esc(formatDate(b.date))}${b.note ? ' · ' + esc(b.note) : ''}</div>
+    </div>
+    <div class="row-side">${change}<span class="date">${esc(relativeDate(b.date))}</span></div>
   </a>`;
+}
+
+function bodyWeightList(entries) {
+  return `<div class="list">${entries.map((b, i) => bodyWeightRow(b, entries[i + 1])).join('')}</div>`;
 }
 
 function backupLine() {
@@ -263,14 +312,14 @@ function latestByClient(records) {
 async function viewClients() {
   const [workouts, bodyweights] = await Promise.all([db.getAll('workouts'), db.getAll('bodyweights')]);
   clientSummaries = { lastWorkout: latestByClient(workouts), lastBody: latestByClient(bodyweights) };
-  let html = backupLine() + storageWarnings();
   if (!state.clients.length) {
-    return html + `<div class="empty"><h1>Welcome</h1>
+    return backupLine() + storageWarnings() + `<div class="empty"><h1>Welcome</h1>
       <p>No clients yet. Add your first client to start logging their workouts and body weight.</p>
       <a class="btn primary" href="#/client/new">+ Add your first client</a></div>`;
   }
-  html += `<div class="row-between"><h1>Clients</h1><a class="btn primary small" href="#/client/new">+ New client</a></div>
-    <input type="search" class="search" id="client-search" placeholder="Search by name or goal" value="${esc(state.search)}" autocomplete="off" aria-label="Search clients">
+  let html = `<div class="page-head"><h1>Clients</h1><a class="btn primary small" href="#/client/new">+ New</a></div>`;
+  html += backupLine() + storageWarnings();
+  html += `<input type="search" class="search" id="client-search" placeholder="Search by name or goal" value="${esc(state.search)}" autocomplete="off" aria-label="Search clients">
     <div id="client-list">${clientListHtml()}</div>`;
   return html;
 }
@@ -282,27 +331,32 @@ function clientListHtml() {
   const active = state.clients.filter((c) => !c.archived && matches(c)).sort(byName);
   const archived = state.clients.filter((c) => c.archived && matches(c)).sort(byName);
   let html = active.length
-    ? active.map(clientCard).join('')
+    ? `<div class="list">${active.map(clientRow).join('')}</div>`
     : `<p class="empty">${q ? `No clients match “${esc(state.search)}”.` : 'No active clients.'}</p>`;
   if (archived.length) {
     html += `<button class="btn ghost block" data-action="toggle-show-archived">${state.showArchived ? 'Hide' : 'Show'} archived clients (${archived.length})</button>`;
-    if (state.showArchived) html += archived.map(clientCard).join('');
+    if (state.showArchived) html += `<div class="list">${archived.map(clientRow).join('')}</div>`;
   }
   return html;
 }
 
-function clientCard(c) {
+// One client as a list row: name (green dot if selected) + goal and body weight,
+// with the last workout's relative date on the right.
+function clientRow(c) {
   const w = clientSummaries.lastWorkout.get(c.id);
   const b = clientSummaries.lastBody.get(c.id);
   const selected = c.id === state.selectedId;
-  return `<a class="card${selected ? ' selected' : ''}" href="#/client/${encodeURIComponent(c.id)}">
-    <div class="card-title"><span>${esc(c.name)}</span>
-      ${selected ? '<span class="badge">Selected</span>' : ''}${c.archived ? '<span class="badge grey">Archived</span>' : ''}</div>
-    ${c.goal ? `<div class="muted clamp">Goal: ${esc(c.goal)}</div>` : ''}
-    <div class="card-lines small">
-      <span>Body weight: ${b ? `<strong>${esc(fmtWeight(b.weight, b.unit, state.unit))}</strong> <span class="muted">(${esc(formatDateShort(b.date))})</span>` : '<span class="muted">none yet</span>'}</span>
-      <span>Last workout: ${w ? `<strong>${esc(relativeDate(w.date))}</strong> <span class="muted">· ${esc(workoutTitle(w))}</span>` : '<span class="muted">none yet</span>'}</span>
+  const sub = [
+    c.goal ? esc(c.goal) : '',
+    b ? `Body weight: ${esc(fmtWeight(b.weight, b.unit, state.unit))}` : '',
+  ].filter(Boolean).join(' · ') || 'No body weight yet';
+  return `<a class="row" href="#/client/${encodeURIComponent(c.id)}"${selected ? ' aria-current="true"' : ''}>
+    <div class="row-main">
+      <div class="row-title">${selected ? '<span class="dot" title="Selected"></span>' : ''}${esc(c.name)}${c.archived ? '<span class="badge grey">Archived</span>' : ''}</div>
+      <div class="row-sub">${sub}</div>
     </div>
+    <div class="row-side"><span class="date">${w ? esc(relativeDate(w.date)) : 'No workouts'}</span></div>
+    <span class="chev" aria-hidden="true">›</span>
   </a>`;
 }
 
@@ -347,26 +401,23 @@ async function viewClientProfile(id) {
     c.phone ? `<a href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">${esc(c.phone)}</a>` : '',
     c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '',
   ].filter(Boolean).join(' · ');
-  return `<div class="card">
-      <div class="card-title"><h1 class="no-margin">${esc(c.name)}</h1><span class="badge">Selected</span></div>
-      ${c.archived ? `<div class="notice warn">This client is archived. <button class="link-btn" data-action="toggle-archive" data-id="${esc(c.id)}">Unarchive</button></div>` : ''}
-      ${c.goal ? `<p><strong>Goal:</strong> ${esc(c.goal)}</p>` : ''}
-      ${contact ? `<p class="small">${contact}</p>` : ''}
-      ${c.notes ? `<p class="small"><strong>Coaching notes</strong></p><p class="pre small">${esc(c.notes)}</p>` : ''}
-      <a class="btn small secondary" href="#/client/${encodeURIComponent(c.id)}/edit">Edit details</a>
-    </div>
-    <div class="btn-row">
-      <a class="btn primary" href="#/workout/new">Log workout</a>
-      <a class="btn secondary" href="#/bodyweight/new">Add body weight</a>
-    </div>
+  return `<div class="page-head"><h1>${esc(c.name)}</h1>
+      <a class="btn small secondary" href="#/client/${encodeURIComponent(c.id)}/edit">Edit</a></div>
+    ${c.goal ? `<p class="subtitle">Goal: ${esc(c.goal)}</p>` : ''}
+    ${c.archived ? `<div class="notice warn">This client is archived. <button class="link-btn" data-action="toggle-archive" data-id="${esc(c.id)}">Unarchive</button></div>` : ''}
+    ${contact || c.notes ? `<div class="card">
+      ${contact ? `<p class="small no-margin">${contact}</p>` : ''}
+      ${c.notes ? `<p class="small muted${contact ? '' : ' no-margin'}">Coaching notes</p><p class="pre small no-margin">${esc(c.notes)}</p>` : ''}
+    </div>` : ''}
+    <a class="btn secondary block" href="#/bodyweight/new">Add body weight</a>
     ${workouts.length ? repeatButton(workouts[0]) : ''}
     <h2>Recent workouts</h2>
     ${workouts.length
-      ? workouts.slice(0, 3).map(workoutCard).join('') + (workouts.length > 3 ? `<a class="btn ghost block" href="#/workouts">See all ${workouts.length} workouts</a>` : '')
-      : '<p class="muted">No workouts yet. Tap “Log workout” to record the first one.</p>'}
+      ? workoutList(workouts.slice(0, 3)) + (workouts.length > 3 ? `<a class="btn ghost block" href="#/workouts">See all ${workouts.length} workouts</a>` : '')
+      : '<p class="muted">No workouts yet. Tap <strong>Log Workout</strong> below to record the first one.</p>'}
     <h2>Body weight</h2>
     ${bodyweights.length
-      ? bodyweights.slice(0, 3).map((b, i) => bodyWeightRow(b, bodyweights[i + 1])).join('') + '<a class="btn ghost block" href="#/progress/body">See all progress</a>'
+      ? `<div class="list">${bodyweights.slice(0, 3).map((b, i) => bodyWeightRow(b, bodyweights[i + 1])).join('')}</div>` + '<a class="btn ghost block" href="#/progress/body">See all progress</a>'
       : '<p class="muted">No body-weight entries yet.</p>'}`;
 }
 
@@ -424,18 +475,18 @@ async function viewWorkouts() {
   if (!c) return noClientView();
   const workouts = sortRecent(await db.getByClient('workouts', c.id));
   const draft = await db.getMeta(draftKey(c.id, 'new'), null);
-  return `<div class="row-between"><h1>Workouts</h1><a class="btn primary small" href="#/workout/new">+ New workout</a></div>
-    <p class="muted small">For ${esc(c.name)}</p>
+  return `<h1>Workouts</h1>
+    <p class="subtitle">For ${esc(c.name)} · volume in ${state.unit}</p>
     ${draft ? '<a class="notice" href="#/workout/new"><strong>Unsaved workout in progress.</strong> Tap to continue.</a>' : ''}
     ${workouts.length ? repeatButton(workouts[0]) : ''}
     ${workouts.length
-      ? workouts.map(workoutCard).join('')
-      : `<div class="empty"><p>No workouts logged for ${esc(c.name)} yet.</p><a class="btn primary" href="#/workout/new">Log first workout</a></div>`}`;
+      ? groupByMonth(workouts).map((g) => `<div class="month-head">${esc(g.label)}</div>${workoutList(g.items)}`).join('')
+      : `<div class="empty"><p>No workouts logged for ${esc(c.name)} yet.</p><p>Tap <strong>Log Workout</strong> below to start.</p></div>`}`;
 }
 
 function repeatButton(last) {
   return `<button class="btn secondary block" data-action="repeat-last">
-    Repeat last workout <span class="hint">(${esc(formatDateShort(last.date))}: ${esc(workoutTitle(last))})</span></button>`;
+    Repeat last workout <span class="hint">(${esc(formatDateShort(last.date))})</span></button>`;
 }
 
 // Opens a new workout pre-filled with a copy of the client's most recent one.
@@ -485,8 +536,8 @@ async function viewLogger(workoutId) {
     : { date: todayStr(), unit: state.unit, note: '', exercises: [blankExercise()] });
   const names = await exerciseNames();
   const L = { key, clientId: client.id, existing, data, dirty: !!draft || !!repeated, saved: false };
-  const html = `<div class="client-banner">Logging for: <strong>${esc(client.name)}</strong></div>
-    <h1>${existing ? 'Edit workout' : 'New workout'}</h1>
+  const html = `<h1>${existing ? 'Edit workout' : 'New workout'}</h1>
+    <p class="subtitle">For ${esc(client.name)} · tap <strong>Save</strong> below when done</p>
     ${repeated ? `<div class="notice">Copied from the workout on <strong>${esc(formatDate(repeated.repeatedFrom))}</strong>. Change any numbers, then save.</div>` : ''}
     ${draft ? '<div class="notice">Your unsaved changes were restored. <button class="link-btn" data-action="discard-draft">Discard them</button></div>' : ''}
     <label class="field"><span>Date</span><input type="date" data-field="date" value="${esc(data.date)}"></label>
@@ -494,7 +545,6 @@ async function viewLogger(workoutId) {
     <button class="btn secondary block" data-action="add-exercise">+ Add exercise</button>
     <label class="field"><span>Workout note <span class="hint">optional</span></span>
       <textarea data-field="note" rows="3" placeholder="How did it go? Anything to remember next time?">${esc(data.note)}</textarea></label>
-    <div class="save-bar"><button class="btn primary block" data-action="save-workout">Save workout</button></div>
     <div class="btn-row">
       <button class="btn ghost" data-action="cancel-workout">${existing ? 'Discard changes' : 'Cancel'}</button>
       ${existing ? '<button class="btn danger-outline" data-action="delete-workout">Delete workout</button>' : ''}
@@ -763,8 +813,8 @@ async function viewBodyWeightForm(id) {
     if (state.selectedId !== client.id) await selectClient(client.id);
   }
   const unit = entry?.unit || state.unit;
-  return `<div class="client-banner">Body weight for: <strong>${esc(client.name)}</strong></div>
-    <h1>${entry ? 'Edit body weight' : 'Add body weight'}</h1>
+  return `<h1>${entry ? 'Edit body weight' : 'Add body weight'}</h1>
+    <p class="subtitle">For ${esc(client.name)}</p>
     <form data-form="bodyweight" data-id="${entry ? esc(entry.id) : ''}" data-client="${esc(client.id)}" novalidate>
       <label class="field"><span>Date</span><input type="date" name="date" value="${esc(entry?.date || todayStr())}"></label>
       <div class="field">
@@ -851,17 +901,57 @@ function bestSet(sets, unit) {
   return best;
 }
 
+// Four numbers for the selected client: this month's sessions, sets and volume, plus latest body weight.
+function statsGrid(workouts, bodyweights) {
+  const m = monthStats(workouts, state.unit);
+  const latest = bodyweights[0];
+  const vol = Math.round(m.volume);
+  return `<div class="stats">
+    <div class="stat"><div class="stat-label">Sessions this month</div><div class="stat-value">${m.sessions}</div></div>
+    <div class="stat"><div class="stat-label">Sets this month</div><div class="stat-value">${m.sets}</div></div>
+    <div class="stat"><div class="stat-label">Volume this month</div>
+      <div class="stat-value yellow">${vol > 0 ? `${vol.toLocaleString('en-GB')}<span class="unit">${state.unit}</span>` : '—'}</div></div>
+    <div class="stat"><div class="stat-label">Latest body weight</div>
+      ${latest
+        ? `<div class="stat-value">${esc(fmtNum(convert(latest.weight, latest.unit, state.unit), 1))}<span class="unit">${state.unit}</span></div>
+           <div class="stat-note">${esc(relativeDate(latest.date))}</div>`
+        : '<div class="stat-value">—</div>'}</div>
+  </div>`;
+}
+
+// Mon–Sun strip; green days = trained. ‹ › step through weeks (not into the future).
+function weekStripHtml(workouts) {
+  const days = weekStrip(workouts, state.weekOffset);
+  const first = days[0].date;
+  const label = state.weekOffset === 0 ? 'This week' : state.weekOffset === -1 ? 'Last week' : `Week of ${formatDateShort(first)}`;
+  const count = days.filter((d) => d.trained).length;
+  return `<div class="week">
+    <div class="week-head">
+      <button class="icon-btn" data-action="week-prev" aria-label="Previous week">‹</button>
+      <span>${esc(label)} · ${plural(count, 'session day')}</span>
+      <button class="icon-btn" data-action="week-next" aria-label="Next week"${state.weekOffset >= 0 ? ' disabled' : ''}>›</button>
+    </div>
+    <div class="week-days">${days.map((d) => `<div class="week-day${d.trained ? ' trained' : ''}${d.today ? ' today' : ''}${d.future ? ' future' : ''}"
+        aria-label="${esc(formatDate(d.date))}${d.trained ? ', trained' : ''}">
+        <div class="letter">${d.letter}</div><div class="num">${d.day}</div></div>`).join('')}</div>
+  </div>`;
+}
+
 async function viewProgress(tab, exerciseKey) {
   const c = selectedClient();
   if (!c) return noClientView();
+  const [allWorkouts, allBody] = await Promise.all([db.getByClient('workouts', c.id), db.getByClient('bodyweights', c.id)]);
+  sortRecent(allWorkouts);
+  sortRecent(allBody);
   const tabs = `<div class="segmented" role="tablist">
     <a href="#/progress/body" class="${tab === 'body' ? 'on' : ''}" role="tab">Body weight</a>
     <a href="#/progress/exercises" class="${tab !== 'body' ? 'on' : ''}" role="tab">Exercises</a></div>`;
-  const head = `<h1>Progress</h1><p class="muted small">For ${esc(c.name)} · weights shown in ${state.unit}</p>${tabs}`;
+  const head = `<h1>Progress</h1><p class="subtitle">For ${esc(c.name)} · weights in ${state.unit}</p>
+    ${statsGrid(allWorkouts, allBody)}${weekStripHtml(allWorkouts)}${tabs}`;
 
   if (tab === 'body') {
-    const entries = sortRecent(await db.getByClient('bodyweights', c.id));
-    let body = '<a class="btn primary block" href="#/bodyweight/new">+ Add body weight</a>';
+    const entries = allBody;
+    let body = '<a class="btn secondary block" href="#/bodyweight/new">+ Add body weight</a>';
     if (!entries.length) {
       body += `<div class="empty"><p>No body-weight entries for ${esc(c.name)} yet.</p></div>`;
     } else {
@@ -872,13 +962,13 @@ async function viewProgress(tab, exerciseKey) {
         body += `<div class="notice">Change since first entry (${esc(formatDateShort(first.date))}):
           <strong>${r === 0 ? 'no change' : `${r > 0 ? '+' : '−'}${fmtNum(Math.abs(r), 1)} ${state.unit}`}</strong></div>`;
       }
-      body += entries.map((b, i) => bodyWeightRow(b, entries[i + 1])).join('');
+      body += bodyWeightList(entries);
     }
     return head + body;
   }
 
   // Exercise history: group every set by exercise name (ignoring capital letters).
-  const workouts = sortRecent(await db.getByClient('workouts', c.id));
+  const workouts = allWorkouts;
   const groups = new Map();
   for (const w of workouts) {
     for (const e of w.exercises) {
@@ -889,7 +979,7 @@ async function viewProgress(tab, exerciseKey) {
     }
   }
   if (!groups.size) {
-    return head + `<div class="empty"><p>No exercises logged for ${esc(c.name)} yet.</p><a class="btn primary" href="#/workout/new">Log a workout</a></div>`;
+    return head + `<div class="empty"><p>No exercises logged for ${esc(c.name)} yet.</p><p>Tap <strong>Log Workout</strong> below to start.</p></div>`;
   }
   const key = exerciseKey && groups.has(exerciseKey) ? exerciseKey : groups.keys().next().value; // default: most recent
   const g = groups.get(key);
@@ -905,15 +995,17 @@ async function viewProgress(tab, exerciseKey) {
   }
   const rows = g.sessions.map((s) => {
     const b = bestSet(s.sets, s.workout.unit);
-    return `<a class="card" href="#/workout/${encodeURIComponent(s.workout.id)}">
-      <div class="list-row"><strong>${esc(formatDate(s.workout.date))}</strong><span class="muted small">${esc(relativeDate(s.workout.date))}</span></div>
-      ${b ? `<div>Best set: <strong>${esc(setText(b, s.workout.unit))}</strong></div>` : ''}
-      <div class="muted small">${s.sets.length ? s.sets.map((x) => esc(setText(x, s.workout.unit))).join(', ') : 'No sets recorded'}</div>
+    return `<a class="row" href="#/workout/${encodeURIComponent(s.workout.id)}">
+      <div class="row-main">
+        <div class="row-title">${b ? `Best set: <span class="yellow">${esc(setText(b, s.workout.unit))}</span>` : esc(formatDate(s.workout.date))}</div>
+        <div class="row-sub">${s.sets.length ? s.sets.map((x) => esc(setText(x, s.workout.unit))).join(', ') : 'No sets recorded'}</div>
+      </div>
+      <div class="row-side"><span class="date">${esc(relativeDate(s.workout.date))}</span></div>
     </a>`;
   }).join('');
   return head + `<label class="field"><span>Exercise</span><select id="exercise-picker">${options}</select></label>
     ${best ? `<div class="notice">Best ever: <strong>${esc(setText(best.set, best.unit))}</strong> on ${esc(formatDateShort(best.date))}</div>` : ''}
-    ${rows}`;
+    <div class="list">${rows}</div>`;
 }
 
 // ===================================================================
@@ -1028,7 +1120,7 @@ async function importBackup(input) {
     return;
   }
   await loadState();
-  updateChip();
+  updateDock();
   toast('Backup restored');
   await go('#/clients');
 }
@@ -1047,7 +1139,7 @@ async function undoImport() {
     return;
   }
   await loadState();
-  updateChip();
+  updateDock();
   toast('Import undone');
   await go('#/clients');
 }
@@ -1086,8 +1178,9 @@ function switcherListHtml(query) {
   if (!state.clients.some((c) => !c.archived)) return '<p class="muted">No clients yet.</p>';
   if (!list.length) return `<p class="muted">No clients match “${esc(query)}”.</p>`;
   return list.map((c) => `<button class="switch-item${c.id === state.selectedId ? ' selected' : ''}" data-action="switch-client" data-id="${esc(c.id)}">
-      <span>${esc(c.name)}${c.id === state.selectedId ? ' <span class="badge">Selected</span>' : ''}</span>
-      ${c.goal ? `<span class="muted small">${esc(c.goal)}</span>` : ''}
+      <span class="avatar-sm" aria-hidden="true">${esc(initials(c.name))}</span>
+      <span class="row-main">${esc(c.name)}${c.goal ? `<span class="row-sub">${esc(c.goal)}</span>` : ''}</span>
+      ${c.id === state.selectedId ? '<span class="badge">Current</span>' : ''}
     </button>`).join('');
 }
 
@@ -1097,6 +1190,7 @@ async function switchClient(id) {
   closeOverlay();
   if (logger) { flushDraft(); logger = null; }
   await selectClient(id);
+  state.weekOffset = 0;
   const [page, sub] = routeParts();
   if (page === 'client' && sub !== 'new') await go(`#/client/${encodeURIComponent(id)}`);
   else if (page === 'workout' && sub !== 'new') await go('#/workouts');
@@ -1182,6 +1276,9 @@ const actions = {
   },
   'delete-bodyweight': (el) => deleteBodyWeight(el.dataset.id),
   'repeat-last': () => repeatLastWorkout(),
+  'log-workout': () => logWorkout(),
+  'week-prev': () => { state.weekOffset -= 1; return render(); },
+  'week-next': () => { state.weekOffset = Math.min(0, state.weekOffset + 1); return render(); },
   // Workout logger
   'add-exercise': () => addExercise(),
   'remove-exercise': (el) => removeExercise(Number(el.dataset.ex)),
@@ -1195,7 +1292,7 @@ const actions = {
 };
 
 const LOGGER_ACTIONS = new Set(['add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
-const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'repeat-last']);
+const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'repeat-last', 'log-workout']);
 
 async function onClick(e) {
   const el = e.target.closest('[data-action]');

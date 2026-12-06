@@ -61,13 +61,14 @@ export function daysSinceTimestamp(ts, now = new Date()) {
   return daysSinceDate(todayStr(new Date(ts)), now);
 }
 
-// "Today", "Yesterday", "3 days ago", "2 weeks ago", or a date.
-export function relativeDate(s) {
-  const n = daysSinceDate(s);
+// Short relative date for list rows: "Today", "Yesterday", "3d ago", "2w ago",
+// then the date itself ("6 Oct") after about two months, or for future dates.
+export function relativeDate(s, now = new Date()) {
+  const n = daysSinceDate(s, now);
+  if (n < 0) return formatDateShort(s);
   if (n === 0) return 'Today';
   if (n === 1) return 'Yesterday';
-  if (n > 1 && n < 7) return `${n} days ago`;
-  if (n >= 7 && n < 14) return '1 week ago';
-  if (n >= 14 && n < 60) return `${Math.floor(n / 7)} weeks ago`;
+  if (n < 7) return `${n}d ago`;
+  if (n < 60) return `${Math.floor(n / 7)}w ago`;
   return formatDateShort(s);
 }

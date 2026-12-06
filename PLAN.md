@@ -17,9 +17,12 @@ Clients do not log in. No accounts, no backend server. Installable web app (PWA)
 
 ## 1. Screens (v1)
 
-### Always visible
-- **Top bar:** the selected client's name in a coloured chip, e.g. "● Sarah M. ▾". Tap it to open a quick switcher (search box plus client list). Two taps switch clients from any screen.
-- **Bottom bar:** three large buttons, **Clients · Workouts · Progress**. Settings sits behind a ⚙ icon in the top corner.
+### Look
+Dark, native-iPhone style: black background, dark grey rounded cards, iPhone system font, large bold titles, one green accent (main buttons, selected tab), yellow for highlighted numbers such as volume.
+
+### Always visible (bottom of every screen)
+- **Client bar:** the current client's name with a ⌃⌄ switcher (opens a searchable client list), and a green **Log Workout** pill. While a workout is open, the pill becomes **Save**. This is the only client switcher.
+- **Floating tab bar:** **Clients · Workouts · Progress · Settings**; the selected tab is green.
 
 ### Clients tab (main screen)
 - **"Last backup: X days ago"** line at the top, with a **Back up now** button. It turns amber after 7 days, or if there has never been a backup.
@@ -48,7 +51,10 @@ Clients do not log in. No accounts, no backend server. Installable web app (PWA)
 - **+ Add exercise**, optional note, **Save**.
 - A draft is kept while typing, so an accidental refresh loses nothing.
 
-### Progress tab (for the selected client) — simple lists
+### Progress tab (for the selected client)
+- **Stats grid:** sessions, sets and volume this month, plus latest body weight.
+- **Week strip:** Mon–Sun, trained days in green; ‹ › to step back through weeks.
+- **Workouts tab** lists workouts grouped by month, each row showing date, exercise count and total volume (reps × weight).
 - **Body weight:** list of entries (newest first) with the change from the previous entry, and **+ Add entry** (date, weight, optional note).
 - **Exercises:** pick an exercise to see every session: date, heaviest set, and all sets.
 - Body weight and lifted weight are stored and shown completely separately.
