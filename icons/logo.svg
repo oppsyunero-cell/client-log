@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Liftly app icon: white dumbbell on hot pink. Full square: iPhone rounds the corners itself.
+       The dumbbell stays inside the middle 80% so Android's round "maskable" crop doesn't cut it. -->
+  <rect width="512" height="512" fill="#FF3D8B"/>
+  <g fill="#FFFFFF">
+    <rect x="98"  y="200" width="34" height="112" rx="12"/>
+    <rect x="140" y="160" width="44" height="192" rx="14"/>
+    <rect x="184" y="236" width="144" height="40" rx="8"/>
+    <rect x="328" y="160" width="44" height="192" rx="14"/>
+    <rect x="380" y="200" width="34" height="112" rx="12"/>
+  </g>
+</svg>

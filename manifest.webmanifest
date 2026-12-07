@@ -1,6 +1,6 @@
 {
-  "name": "Client Log",
-  "short_name": "Client Log",
+  "name": "Liftly",
+  "short_name": "Liftly",
   "description": "Workout and body-weight log for a personal trainer's clients.",
   "start_url": "./",
   "scope": "./",

@@ -167,7 +167,7 @@ const isOptAmount = (v) => v == null || (typeof v === 'number' && Number.isFinit
 // or { ok: false, errors: [...plain-English problems] }.
 export function validateBackup(obj) {
   const fail = (errors) => ({ ok: false, errors });
-  if (!isObj(obj) || obj.app !== APP_ID) return fail(['This is not a Client Log backup file.']);
+  if (!isObj(obj) || obj.app !== APP_ID) return fail(['This is not a Liftly (Client Log) backup file.']);
   if (typeof obj.formatVersion !== 'number' || obj.formatVersion < 1) return fail(['The backup has no valid format version.']);
   if (obj.formatVersion > FORMAT_VERSION) {
     return fail([`This backup was made by a newer version of the app (format ${obj.formatVersion}). Update the app, then try again.`]);

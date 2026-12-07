@@ -1,4 +1,6 @@
-// Draws the app icon (a white dumbbell on teal) and saves it as PNG files.
+// Old fallback icon drawer (no anti-aliasing). The real icons are rendered from icons/logo.svg
+// (white dumbbell on hot pink #FF3D8B) at 192, 512 and 180 px.
+// Draws the app icon (a white dumbbell on pink) and saves it as PNG files.
 // Run once with:  node tools/make-icons.mjs   (no extra software needed)
 
 import fs from 'node:fs';
@@ -9,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const outDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'icons');
 fs.mkdirSync(outDir, { recursive: true });
 
-const TEAL = [15, 118, 110];
+const TEAL = [255, 61, 139]; // pink (name kept so the code below is unchanged)
 const WHITE = [255, 255, 255];
 // Rectangles in 0..1 coordinates: [x1, y1, x2, y2]
 const SHAPES = [

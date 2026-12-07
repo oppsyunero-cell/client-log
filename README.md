@@ -1,4 +1,4 @@
-# Client Log
+# Liftly (formerly Client Log)
 
 A workout and body-weight log for one personal trainer and many clients.
 It runs in the phone's browser, installs on the home screen, and works offline.

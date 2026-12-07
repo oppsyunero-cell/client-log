@@ -9,7 +9,7 @@
 // Bump APP_BUILD in js/app.js to the same name (a test checks they match).
 // This only affects the app's code. Client data lives in IndexedDB and is never touched here.
 
-const CACHE = 'client-log-v12';
+const CACHE = 'client-log-v13';
 const APP_FILES = [
   './',
   './index.html',

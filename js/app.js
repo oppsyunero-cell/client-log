@@ -30,7 +30,7 @@ import {
 } from './workouts.js';
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.5.0';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -76,7 +76,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v12';
+const APP_BUILD = 'client-log-v13';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -436,7 +436,7 @@ function backupLine() {
 function storageWarnings() {
   if (!state.installed) {
     return `<div class="notice warn"><strong>Install the app before adding clients.</strong>
-      In Safari, tap the Share button, then “Add to Home Screen”, and open Client Log from your home screen.
+      In Safari, tap the Share button, then “Add to Home Screen”, and open Liftly from your home screen.
       On iPhone, anything entered here in Safari is stored separately and won’t appear in the installed app.</div>`;
   }
   if (state.persist !== true) {
@@ -1647,8 +1647,8 @@ function lineChartHtml(title, points, fmt) {
   return `<section class="card chart">
     <div class="chart-title">${esc(title)} <span class="chart-now">${esc(fmt(last.value))}</span></div>
     <svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img" aria-label="${esc(title)} from ${esc(formatDateShort(pts[0].date))} to ${esc(formatDateShort(last.date))}">
-      <polyline points="${line}" fill="none" stroke="var(--green)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-      ${pts.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3.5" fill="var(--green)"/>`).join('')}
+      <polyline points="${line}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+      ${pts.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3.5" fill="var(--accent)"/>`).join('')}
     </svg>
     <div class="chart-axis"><span>${esc(formatDateShort(pts[0].date))}</span><span>min ${esc(fmt(Math.min(...vals)))} · max ${esc(fmt(Math.max(...vals)))}</span><span>${esc(formatDateShort(last.date))}</span></div>
   </section>`;
@@ -2237,7 +2237,7 @@ async function importBackup(input) {
   try {
     obj = JSON.parse(await file.text());
   } catch {
-    await alertDialog('Can’t read this file', '<p>This isn’t a Client Log backup file. <strong>Nothing was changed.</strong></p>');
+    await alertDialog('Can’t read this file', '<p>This isn’t a Liftly (Client Log) backup file. <strong>Nothing was changed.</strong></p>');
     return;
   }
   const v = validateBackup(obj);
