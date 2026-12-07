@@ -604,3 +604,5 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom) - var(-
 .tdet + .tdet { border-top: 0.5px solid var(--line); }
 .tdet-name { font-size: 17px; font-weight: 600; }
 .tdet-line { color: var(--muted); font-size: 16px; font-variant-numeric: tabular-nums; }
+
+.tiny-note { font-size: 12px; margin: 6px 4px 0; font-variant-numeric: tabular-nums; }

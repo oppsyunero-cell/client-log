@@ -31,7 +31,8 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.7.5';
+const APP_VERSION = '1.7.6';
+let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -77,7 +78,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v20';
+const APP_BUILD = 'client-log-v21';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -2176,6 +2177,7 @@ async function viewSettings() {
 
     <h2>About</h2>
     <div class="card version-card"><span>App version</span><strong id="app-version">${APP_VERSION}</strong></div>
+    <p class="muted tiny-note">Screen <span id="vv-info">${viewportInfo}</span></p>
     <p class="hint">Updates download by themselves when you have signal. When one is ready, a banner at the top says “Update ready · Tap to reload”.</p>`;
 }
 
@@ -2567,13 +2569,19 @@ function watchViewport() {
       if (vv) fix = Math.max(fix, Math.round(vv.height + vv.offsetTop - window.innerHeight));
       // 2) Both are short. A home-screen app always fills the whole screen (portrait only),
       //    so the real bottom is the screen height.
-      //    Only for a big gap (the bug is ~300 pt), never for a status-bar-sized one (~50 pt).
+      //    The gap can be anything from ~300 pt to over half the screen (seen: ~490 pt), so no
+      //    upper limit; only skip a status-bar-sized one (~50 pt).
       if (standalone() && window.screen?.height > window.screen?.width) {
         const gap = Math.round(window.screen.height - window.innerHeight);
-        if (gap > 100 && gap < window.screen.height / 2) fix = Math.max(fix, gap);
+        if (gap > 100) fix = Math.max(fix, Math.min(gap, window.screen.height - 150));
       }
     }
-    root.style.setProperty('--vv-fix', `${fix > 2 ? fix : 0}px`);
+    fix = fix > 2 ? fix : 0;
+    root.style.setProperty('--vv-fix', `${fix}px`);
+    // Small readout in Settings, so a screenshot shows what the phone reported.
+    viewportInfo = `${Math.round(window.screen?.height || 0)} · ${Math.round(window.innerHeight)} · ${vv ? Math.round(vv.height) : '-'} · ${fix}`;
+    const out = document.getElementById('vv-info');
+    if (out) out.textContent = viewportInfo;
   };
   const schedule = () => { if (!raf) raf = requestAnimationFrame(place); };
   // Nudge iPhone to recalculate its layout (a no-op scroll), then measure.
