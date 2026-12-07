@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.7.2';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -77,7 +77,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v16';
+const APP_BUILD = 'client-log-v17';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -122,16 +122,15 @@ async function start() {
   document.addEventListener('pointerup', onSwipeUp);
   document.addEventListener('pointercancel', onSwipeUp);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') { flushDraft(); scheduleRestPush(); }
+    if (document.visibilityState === 'hidden') { flushDraft(); scheduleRestPush({ leaving: true }); }
     else {
-      cancelRestPush();
       updateRestPill(); // back from the lock screen: the time left is worked out from the clock
       holdScreen(); // iPhone drops the "keep screen on" when the app is left
       maybeBackupPrompt('open').catch((err) => console.error(err));
       swRegistration?.update().catch(() => {}); // look for a new version when the app comes back
     }
   });
-  window.addEventListener('pagehide', () => { flushDraft(); scheduleRestPush(); });
+  window.addEventListener('pagehide', () => { flushDraft(); scheduleRestPush({ leaving: true }); });
   window.addEventListener('hashchange', render);
   if (!location.hash) history.replaceState(null, '', '#/clients');
   await render();
@@ -2376,10 +2375,12 @@ async function startRestTimer(exercise, clientId) {
   saveRest();
   drawRestPill();
   holdScreen();
+  scheduleRestPush(); // send the end time now, while the app is surely running
 }
 
 function stopRestTimer() {
   releaseScreen();
+  if (rest && !rest.done) cancelRestPush(); // skipped / closed early
   rest = null;
   restMoreOpen = false;
   clearTimeout(restHideTimer);
@@ -2392,6 +2393,7 @@ function adjustRestTimer(seconds) {
   rest = adjustRest(rest, seconds, Date.now()); // this rest only
   saveRest();
   updateRestPill();
+  scheduleRestPush(); // new end time
 }
 
 function chooseRestLength(seconds) {
@@ -2400,6 +2402,7 @@ function chooseRestLength(seconds) {
   if (rest.endsAt < Date.now()) rest.endsAt = Date.now(); // that long has already passed: ends now
   saveRest(); // this rest only; the next set starts at the default again
   drawRestPill();
+  scheduleRestPush(); // new end time
 }
 
 // Builds the pill. Called when the timer starts, stops or changes shape.
@@ -2443,6 +2446,8 @@ function updateRestPill() {
   timeEl.textContent = rest.done ? '0:00' : fmtCountdown(left);
   ring.style.strokeDashoffset = String(RING * (1 - fractionLeft(rest, now)));
   label.querySelector('.rest-kicker').textContent = rest.done ? `Rest over · ${rest.exercise}` : `Next set · ${rest.exercise}`;
+  // App open near the end: it will beep itself, so call off the notification.
+  if (!rest.done && left <= 2500 && document.visibilityState === 'visible') cancelRestPush();
   // 3-second warning: one soft tick, once, only while the app is open.
   if (!rest.done && !rest.warned && left > 0 && left <= 3000 && soundPrefs.warn && document.visibilityState === 'visible') {
     rest.warned = true;
@@ -2544,27 +2549,37 @@ async function setSoundPref(key, on) {
 // during a rest, the app asks the push service (worker/) to send "Rest over" at the end time.
 // Coming back cancels it, so you never get the beep AND a notification.
 // ===================================================================
-const pushState = { sub: null, scheduled: false, busy: false };
+const pushState = { sub: null, scheduled: false, scheduledFor: null };
 
 function pushSupported() {
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 }
 const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
 
-function postPush(path, body) {
-  // keepalive: lets the request finish even though iPhone is freezing the app right now.
-  return fetch(`${PUSH_URL}${path}`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+function postPush(path, body, { leaving = false } = {}) {
+  // Plain text (not JSON) so the browser sends it straight away without an extra permission
+  // check first; "keepalive" lets it finish even if iPhone is freezing the app right now.
+  return fetch(`${PUSH_URL}${path}`, {
+    method: 'POST', keepalive: leaving, headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: JSON.stringify(body),
+  });
 }
 
-function scheduleRestPush() {
+// Tell the service when this rest ends. Sent when the rest starts or changes (app open, so it
+// reliably goes out), and again when you leave the app, just in case.
+function scheduleRestPush({ leaving = false } = {}) {
   if (!PUSH_URL || !pushState.sub || !rest || rest.done || rest.endsAt - Date.now() < 3000) return;
+  if (leaving && pushState.scheduledFor === rest.endsAt) return; // already sent for this end time
   pushState.scheduled = true;
-  postPush('/schedule', { subscription: pushState.sub, endsAt: rest.endsAt, title: 'Rest over', body: `Next set · ${rest.exercise}` }).catch(() => {});
+  pushState.scheduledFor = rest.endsAt;
+  postPush('/schedule', { subscription: pushState.sub, endsAt: rest.endsAt, title: 'Rest over', body: `Next set · ${rest.exercise}` }, { leaving })
+    .then((r) => { if (!r.ok) pushState.scheduledFor = null; })
+    .catch((err) => { pushState.scheduledFor = null; console.warn('Rest alert not scheduled', err); });
 }
 
 function cancelRestPush() {
   if (!pushState.scheduled || !pushState.sub) return;
   pushState.scheduled = false;
+  pushState.scheduledFor = null;
   postPush('/cancel', { endpoint: pushState.sub.endpoint }).catch(() => {});
 }
 
@@ -2605,7 +2620,8 @@ function pushSettingsHtml() {
   else if (!isStandalone()) { note = 'Open Liftly from your home screen (not Safari) to turn this on.'; disabled = true; }
   else if (Notification.permission === 'denied') { note = 'Notifications are blocked. Turn them on in iPhone Settings → Notifications → Liftly, then come back here.'; disabled = true; }
   return `<div class="toggle-row"><span><strong>Alert when the app is closed</strong><span class="hint block">${note}</span></span>
-    <button class="switch${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="Alert when the app is closed" data-action="rest-push" ${disabled && !on ? 'disabled' : ''}><span></span></button></div>`;
+    <button class="switch${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="Alert when the app is closed" data-action="rest-push" ${disabled && !on ? 'disabled' : ''}><span></span></button></div>
+    ${on ? '<button class="btn secondary block" data-action="rest-push-test">🔔 Send a test notification</button>' : ''}`;
 }
 
 function restSettingsHtml() {
@@ -2788,6 +2804,13 @@ const actions = {
   'rest-pref': async (el) => { await setSoundPref(el.dataset.k, !soundPrefs[el.dataset.k]); await refreshRestSettings(); },
   'rest-test-sound': () => { playAlert(); },
   'rest-push': async () => { if (pushState.sub) await disablePush(); else await enablePush(); },
+  'rest-push-test': async () => {
+    if (!pushState.sub) return;
+    try {
+      const r = await postPush('/schedule', { subscription: pushState.sub, endsAt: Date.now() + 10000, title: 'Test from Liftly', body: 'Rest alerts work. Lock the phone or go home now.' });
+      toast(r.ok ? 'Test sent: go to the home screen, it arrives in about 10 seconds.' : `The alert service said no (${r.status}).`);
+    } catch (err) { toast('Couldn’t reach the alert service. Check the internet connection.'); }
+  },
   'ask-persist': async () => {
     await checkStorage();
     toast(state.persist === true ? 'Storage is now guaranteed' : 'The phone still hasn’t agreed. Keep backing up.');
