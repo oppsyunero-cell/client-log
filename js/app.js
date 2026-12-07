@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.7.2';
+const APP_VERSION = '1.7.3';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -77,7 +77,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v17';
+const APP_BUILD = 'client-log-v18';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -131,6 +131,7 @@ async function start() {
     }
   });
   window.addEventListener('pagehide', () => { flushDraft(); scheduleRestPush({ leaving: true }); });
+  watchViewport();
   window.addEventListener('hashchange', render);
   if (!location.hash) history.replaceState(null, '', '#/clients');
   await render();
@@ -2544,6 +2545,43 @@ async function setSoundPref(key, on) {
 }
 
 // ===================================================================
+// iPhone: keep the bottom bar at the bottom
+// After a system pop-up (e.g. the notification permission) or the keyboard closing, iPhone
+// sometimes keeps a too-short "layout" screen height, so position: fixed; bottom: 0 lands
+// mid-screen. We measure how far the real visible bottom is below that, and move the bar down.
+// ===================================================================
+function watchViewport() {
+  const vv = window.visualViewport;
+  const root = document.documentElement;
+  let raf = 0;
+  const typing = () => {
+    const el = document.activeElement;
+    return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+  };
+  const place = () => {
+    raf = 0;
+    let fix = 0;
+    if (vv && !typing()) { // while typing, the keyboard really does cover the bottom: leave it
+      const gap = Math.round(vv.height + vv.offsetTop - window.innerHeight);
+      if (gap > 2) fix = gap;
+    }
+    root.style.setProperty('--vv-fix', `${fix}px`);
+  };
+  const schedule = () => { if (!raf) raf = requestAnimationFrame(place); };
+  // Nudge iPhone to recalculate its layout (a no-op scroll), then measure.
+  const nudge = () => { window.scrollTo(window.scrollX, window.scrollY); setTimeout(schedule, 50); setTimeout(schedule, 400); };
+  vv?.addEventListener('resize', schedule);
+  vv?.addEventListener('scroll', schedule);
+  window.addEventListener('resize', schedule);
+  window.addEventListener('orientationchange', nudge);
+  window.addEventListener('pageshow', nudge);
+  document.addEventListener('focusout', () => setTimeout(nudge, 100));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') nudge(); });
+  window.addEventListener('focus', nudge); // back from a system pop-up
+  schedule();
+}
+
+// ===================================================================
 // Rest alert when the app is closed (push notification)
 // iPhone freezes a web app as soon as you leave it, so it can't beep. Instead, when you leave
 // during a rest, the app asks the push service (worker/) to send "Rest over" at the end time.
@@ -2588,6 +2626,7 @@ async function enablePush() {
   if (!pushSupported()) { toast('This phone or browser can’t show notifications from Liftly.'); return; }
   if (!isStandalone()) { toast('Open Liftly from your home screen to turn this on.'); return; }
   const permission = await Notification.requestPermission(); // must run straight from the tap
+  window.scrollTo(window.scrollX, window.scrollY); // the system pop-up can leave the bottom bar too high
   if (permission !== 'granted') { toast('Notifications are off for Liftly. Turn them on in iPhone Settings → Notifications → Liftly.'); await refreshRestSettings(); return; }
   try {
     const reg = await navigator.serviceWorker.ready;

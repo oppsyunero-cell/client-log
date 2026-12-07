@@ -96,7 +96,9 @@ body.has-rest main, body.has-fab main { padding-bottom: calc(var(--dock-h) + 110
 
 /* ---------- Bottom dock: client bar + floating tab bar ---------- */
 .dock {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+  /* --vv-fix: iPhone sometimes reports a too-short screen after a system pop-up or the keyboard,
+     which pins fixed things too high; app.js measures the gap and moves them back down. */
+  position: fixed; left: 0; right: 0; bottom: calc(0px - var(--vv-fix, 0px)); z-index: 20;
   max-width: 640px; margin: 0 auto;
   padding: 0 12px calc(8px + env(safe-area-inset-bottom));
   pointer-events: none;
@@ -337,7 +339,7 @@ input[aria-invalid="true"] { border-color: var(--red); background: var(--red-dim
 .modal h2 { margin-top: 0; }
 .modal ul { padding-left: 20px; font-size: 15px; }
 .toast {
-  position: fixed; left: 50%; bottom: calc(var(--dock-h) + 18px + env(safe-area-inset-bottom)); z-index: 50;
+  position: fixed; left: 50%; bottom: calc(var(--dock-h) + 18px + env(safe-area-inset-bottom) - var(--vv-fix, 0px)); z-index: 50;
   transform: translateX(-50%); width: max-content; max-width: 90vw; text-align: center;
   padding: 10px 18px; border-radius: 999px;
   background: #f2f2f7; color: #000; font-weight: 600; font-size: 15px;
@@ -490,7 +492,7 @@ a.suggest { display: inline-flex; align-items: center; text-decoration: none; }
    ========================================================= */
 body.ex-screen .client-bar, body.ex-screen .gear { display: none; } /* client name is in the top bar */
 body.ex-screen main { padding-top: calc(8px + env(safe-area-inset-top)); padding-bottom: calc(250px + env(safe-area-inset-bottom)); }
-body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom)); }
+body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom) - var(--vv-fix, 0px)); }
 .center { text-align: center; }
 
 /* Top bar: ‹ back · title (+ grey line) · Next › */
