@@ -12,7 +12,7 @@ import { isDateStr, relativeDate } from '../js/util.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
-  unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
+  unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines, sessionStatus, SESSION_IDLE_MS,
 } from '../js/workouts.js';
 import { suggestExercises, EXERCISE_LIBRARY } from '../js/exercises.js';
 import { startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest, REST_DEFAULT, REST_CHOICES, REST_DEFAULT_CHOICES } from '../js/timer.js';
@@ -1030,6 +1030,34 @@ await test('Today summary: totals, session time, average rest, PRs and set detai
   assertEqual(setsSummaryLines([{ reps: 8, weight: 70 }, { reps: 7, weight: 75 }], 'kg'), ['8 rep 70 kg', '7 rep 75 kg'], 'mixed');
   const empty = daySummary(sessions, '2026-12-06', 'kg', '2026-12-07');
   assertEqual([empty.sets, empty.sessionMs, empty.avgRestMs], [0, null, null], 'a day with nothing');
+});
+
+await test('Live session: starts with the first set, ends with End or an hour idle, a new set carries it on', () => {
+  const t0 = Date.parse('2026-12-07T15:00:00');
+  const min = 60000;
+  const ids = ['s1'];
+  const newId = () => ids.shift() || 'x';
+  assert(sessionStatus([], 'c', '2026-12-07', t0) === null, 'no sets: no session');
+  let w = addSetToToday([], { clientId: 'c', name: 'Row', set: { reps: 10, weight: 50, at: t0 }, unit: 'kg', today: '2026-12-07', newId, now: t0 });
+  let st = sessionStatus([w], 'c', '2026-12-07', t0 + 5 * min);
+  assertEqual([st.live, st.startedAt, st.endedAt], [true, t0, null], 'first set starts it');
+  assert(sessionStatus([w], 'c', '2026-12-07', t0 + SESSION_IDLE_MS + 1).live === false, 'an hour with no set: over');
+  assert(sessionStatus([w], 'other', '2026-12-07', t0) === null, 'other clients are separate');
+  w = { ...w, endedAt: t0 + 20 * min };
+  st = sessionStatus([w], 'c', '2026-12-07', t0 + 21 * min);
+  assertEqual([st.live, st.endedAt], [false, t0 + 20 * min], 'End closes it');
+  const sum = daySummary([w], '2026-12-07', 'kg', '2026-12-07');
+  assertEqual([sum.sessionMs, sum.endedAt], [20 * min, t0 + 20 * min], 'session time runs to End');
+  w = addSetToToday([w], { clientId: 'c', name: 'Row', set: { reps: 8, weight: 50, at: t0 + 30 * min }, unit: 'kg', today: '2026-12-07', newId, now: t0 + 30 * min });
+  st = sessionStatus([w], 'c', '2026-12-07', t0 + 31 * min);
+  assertEqual([st.live, w.endedAt, w.exercises[0].sets.length], [true, undefined, 2], 'a set after End carries it on');
+  assertEqual(daySummary([w], '2026-12-07', 'kg', '2026-12-07').sessionMs, 30 * min, 'then first set to last set again');
+  const file = wrap(sampleData('x'));
+  file.data.workouts[0].endedAt = t0;
+  assert(validateBackup(throughFile(file)).ok, 'a saved end time is fine in a backup');
+  file.data.workouts[0].endedAt = 'soon';
+  const bad = validateBackup(throughFile(file));
+  assert(!bad.ok && bad.errors.some((e) => e.includes('end time')), 'a broken end time is caught in a backup');
 });
 
 await test('Backups keep set times; old backups without times still import', async () => {

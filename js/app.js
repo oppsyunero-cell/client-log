@@ -25,13 +25,13 @@ import {
 } from './timer.js';
 import {
   workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
-  exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, addSetToToday,
+  exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, addSetToToday, sessionStatus, SESSION_IDLE_MS,
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
 } from './workouts.js';
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.7.6';
+const APP_VERSION = '1.8.0';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 
 const main = document.getElementById('main');
@@ -78,7 +78,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v21';
+const APP_BUILD = 'client-log-v22';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -110,7 +110,9 @@ async function start() {
   }
   await checkStorage();
   await loadRestTimer().catch((err) => console.error('Timer not loaded', err));
+  await refreshLive();
   updateDock();
+  setInterval(tickLive, 1000);
   document.addEventListener('click', onClick);
   document.addEventListener('input', onInput);
   document.addEventListener('change', onChange);
@@ -236,6 +238,7 @@ function selectedClient() {
 async function selectClient(id) {
   state.selectedId = id;
   await db.setMeta('selectedClientId', id);
+  await refreshLive();
   updateDock();
 }
 
@@ -246,17 +249,78 @@ function initials(name) {
   return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?';
 }
 
-// The bar above the tabs: current client on the left, and the green pill on the right.
-// The pill says "Today" (log sets for today), or "Save" while the full session form is open.
+// ===================================================================
+// Live session: the first set of the day starts it; "End" in the client bar closes it
+// ===================================================================
+let live = null; // { clientId, startedAt, lastAt, endedAt, live } for the selected client, today
+
+async function refreshLive() {
+  const c = selectedClient();
+  if (!c) { live = null; return; }
+  try {
+    const st = sessionStatus(await db.getByClient('workouts', c.id), c.id, todayStr(), Date.now());
+    live = st ? { clientId: c.id, startedAt: st.startedAt, lastAt: st.lastAt, endedAt: st.endedAt, live: st.live } : null;
+  } catch (err) { console.error(err); live = null; }
+}
+
+function fmtClock(ms) {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(t / 3600); const m = Math.floor((t % 3600) / 60); const sec = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+
+// Every second: move the session clock on; after an hour with no set, the session is over.
+function tickLive() {
+  if (!live?.live) return;
+  const now = Date.now();
+  if (now - live.lastAt >= SESSION_IDLE_MS) { refreshLive().then(updateDock); return; }
+  const el = dockAction.querySelector('.live-clock');
+  if (el) el.textContent = fmtClock(now - live.startedAt);
+}
+
+async function endSession() {
+  const c = selectedClient();
+  if (!c) return;
+  const now = Date.now();
+  const today = todayStr();
+  const sessions = await db.getByClient('workouts', c.id);
+  const st = sessionStatus(sessions, c.id, today, now);
+  if (!st?.live) { await refreshLive(); updateDock(); toast('No session running'); return; }
+  const sum = daySummary(sessions, today, state.unit, today);
+  const ok = await confirmDialog('End session?', `<p><strong>${esc(c.name)}</strong> · ${esc(fmtDuration(now - st.startedAt))}</p>
+    <p>${plural(sum.sets, 'set')} · ${plural(sum.exercises, 'exercise')} · ${Math.round(sum.volume).toLocaleString('en-GB')} ${state.unit}${sum.prs ? ` · ${plural(sum.prs, 'PR')}` : ''}</p>
+    <p class="small muted">Logging another set today carries the session on.</p>`, 'End session');
+  if (!ok) return;
+  const w = await db.get('workouts', st.session.id);
+  if (!w) return;
+  w.endedAt = Math.max(now, st.lastAt);
+  w.updatedAt = now;
+  await db.put('workouts', w);
+  if (rest && rest.clientId === c.id) stopRestTimer();
+  await go('#/today');
+  toast(`Session ended · ${fmtDuration(w.endedAt - st.startedAt)}`);
+  await afterChange(`Session ended: ${c.name} · ${formatDateShort(today)}`, c.id, `sets:${c.id}:${today}`);
+}
+
+// The bar above the tabs: current client on the left, and the pink pill on the right.
+// The pill says "Today" (log sets for today), "End 12:34" while a session is running,
+// or "Save" while the full session form is open.
 function updateDock() {
   const c = selectedClient();
   clientSwitch.innerHTML = c
     ? `<span class="avatar" aria-hidden="true">${esc(initials(c.name))}</span><span class="name">${esc(c.name)}</span>${CHEVRONS}`
     : `<span class="avatar" aria-hidden="true">?</span><span class="name none">Choose a client</span>${CHEVRONS}`;
+  const running = !logger && c && live?.live && live.clientId === c.id;
+  dockAction.classList.toggle('live', !!running);
   if (logger) {
     dockAction.textContent = 'Save';
     dockAction.dataset.action = 'save-workout';
+  } else if (running) {
+    dockAction.innerHTML = `<span class="live-dot" aria-hidden="true"></span>End <span class="live-clock">${fmtClock(Date.now() - live.startedAt)}</span>`;
+    dockAction.dataset.action = 'end-session';
+    dockAction.setAttribute('aria-label', 'End the session');
   } else {
+    dockAction.removeAttribute('aria-label');
     dockAction.textContent = 'Today';
     dockAction.dataset.action = 'log-workout';
   }
@@ -371,6 +435,7 @@ async function render() {
     state.reorderPlans = false;
     recordReorder().catch((err) => console.error(err));
   }
+  await refreshLive();
   updateDock();
 }
 
@@ -709,6 +774,9 @@ async function viewDay(date) {
   const [sessions, plans] = await Promise.all([db.getByClient('workouts', c.id), isToday ? clientPlans(c.id) : []]);
   const day = groupDays(sessions.filter((w) => w.date === date))[0];
   const sum = daySummary(sessions, date, state.unit, today);
+  const nowTs = Date.now();
+  const st = isToday ? sessionStatus(sessions, c.id, today, nowTs) : null;
+  if (st?.live) sum.sessionMs = nowTs - st.startedAt; // running: time so far
   const trained = new Set(sessions.filter((w) => w.exercises.some((e) => e.sets.length)).map((w) => w.date));
   const u = state.unit;
   const stat = (label, value, cls, href) => `<${href ? `a href="${href}"` : 'div'} class="tstat">
@@ -739,6 +807,9 @@ async function viewDay(date) {
     ${dayWeekHtml(date, trained, today)}
     ${await draftNotices(c.id)}
     ${statsHtml}
+    ${st?.live ? `<button class="btn primary block end-btn" data-action="end-session"><span class="live-dot" aria-hidden="true"></span>End session</button>
+      <p class="hint center">Session running since ${esc(clockTime(st.startedAt))}. It also ends by itself after an hour with no sets.</p>` : ''}
+    ${sum.endedAt != null && !st?.live ? `<p class="hint center">Session ended at ${esc(clockTime(sum.endedAt))}.${isToday ? ' Log another set to carry it on.' : ''}</p>` : ''}
     ${detailsHtml || `<p class="muted center">${isToday ? 'Nothing logged yet today.' : 'Nothing logged on this day.'}</p>`}
     ${notes ? `<div class="card"><p class="small muted no-margin">Notes</p>${notes}</div>` : ''}
     ${isToday ? `
@@ -1882,6 +1953,9 @@ async function logNewSet(c, name, value, unit = state.unit, message = 'Set saved
   const today = todayStr();
   const sessions = await db.getByClient('workouts', c.id);
   const set = { ...value, at: now };
+  const before = sessionStatus(sessions, c.id, today, now);
+  if (!before) message = `Session started · ${message}`;
+  else if (!before.live) message = `Session carried on · ${message}`;
   const session = addSetToToday(sessions, { clientId: c.id, name, set, unit, today, newId, now });
   // If that session has unsaved edits in the full session form (a draft), add the set there too,
   // so saving the draft later can't drop it. Both are written together.
@@ -2878,6 +2952,7 @@ const actions = {
   },
   'delete-bodyweight': (el) => deleteBodyWeight(el.dataset.id),
   'log-workout': () => logWorkout(),
+  'end-session': () => endSession(),
   'week-prev': () => { state.weekOffset -= 1; return render(); },
   'week-next': () => { state.weekOffset = Math.min(0, state.weekOffset + 1); return render(); },
   // Workout logger
@@ -2943,7 +3018,7 @@ const actions = {
 
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
-const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
+const SLOW_ACTIONS = new Set(['end-session', 'save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
   'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
 
 async function onClick(e) {

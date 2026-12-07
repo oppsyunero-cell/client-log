@@ -606,3 +606,11 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom) - var(-
 .tdet-line { color: var(--muted); font-size: 16px; font-variant-numeric: tabular-nums; }
 
 .tiny-note { font-size: 12px; margin: 6px 4px 0; font-variant-numeric: tabular-nums; }
+
+/* Live session: pulsing dot + clock in the client-bar pill, End button on Today */
+.pill.live { display: inline-flex; align-items: center; gap: 7px; padding: 0 16px; font-variant-numeric: tabular-nums; }
+.live-clock { font-weight: 500; min-width: 3.2em; text-align: left; }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; animation: live-pulse 1.6s ease-in-out infinite; }
+@keyframes live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+.end-btn { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 14px; }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }

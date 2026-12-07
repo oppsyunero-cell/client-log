@@ -215,6 +215,7 @@ export function validateBackup(obj) {
   d.workouts.forEach((w, i) => {
     const where = `Workout ${i + 1}`;
     if (!checkOwned(w, where, workoutIds)) return;
+    if (w.endedAt != null && !(typeof w.endedAt === 'number' && Number.isFinite(w.endedAt) && w.endedAt > 0)) add(`${where} has an invalid end time.`);
     if (!Array.isArray(w.exercises)) return add(`${where} has no exercise list.`);
     w.exercises.forEach((ex, j) => {
       const exWhere = `${where}, exercise ${j + 1}`;

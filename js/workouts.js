@@ -253,8 +253,31 @@ export function addSetToToday(sessions, { clientId, name, set, unit, today, newI
   for (const e of w.exercises) if (exerciseKey(e.name) === key) ex = e; // the last matching one
   if (!ex) { ex = { name: name.trim(), sets: [] }; w.exercises.push(ex); }
   ex.sets.push({ reps: set.reps, weight, ...(set.at != null ? { at: set.at } : {}) });
+  delete w.endedAt; // a set after "End" carries the session on
   w.updatedAt = now;
   return w;
+}
+
+// ===================================================================
+// Live session: starts with the first set of the day, ends with "End" (or after an hour idle)
+// ===================================================================
+
+export const SESSION_IDLE_MS = 60 * 60 * 1000; // no set for an hour: the session is over
+
+// The client's session today (the one new sets go into, as in addSetToToday), or null.
+// { session, startedAt (first set), lastAt (last set), endedAt, live }
+export function sessionStatus(sessions, clientId, today, now) {
+  const todays = sessions.filter((w) => w.clientId === clientId && w.date === today);
+  if (!todays.length) return null;
+  const times = [];
+  for (const w of todays) for (const e of w.exercises) for (const st of e.sets) if (st.at != null) times.push(st.at);
+  if (!times.length) return null;
+  const session = [...todays].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+  const startedAt = Math.min(...times);
+  const lastAt = Math.max(...times);
+  const endedAt = todays.reduce((m, w) => (w.endedAt != null && w.endedAt > (m ?? 0) ? w.endedAt : m), null);
+  const live = session.endedAt == null && now - lastAt < SESSION_IDLE_MS;
+  return { session, startedAt, lastAt, endedAt: session.endedAt == null ? null : endedAt, live };
 }
 
 // ===================================================================
@@ -415,7 +438,8 @@ export function exerciseRecords(sessions, name, unit, today = todayStr()) {
 // ===================================================================
 
 // { sets, reps, exercises, volume, startedAt, sessionMs, avgRestMs, prs, details }
-//   sessionMs: first set → last set (null if fewer than 2 timed sets)
+//   sessionMs: first set → "End" if the session was ended, else first set → last set
+//              (null if fewer than 2 timed sets and not ended)
 //   avgRestMs: average gap between consecutive sets that day, any exercise (gaps over 10 minutes left out)
 //   prs: sets that day that beat every earlier set of the same exercise (see exerciseRecords)
 //   details: [{ name, sets: [{ reps, weight }] }] in the order first done, weights in `unit`
@@ -452,6 +476,9 @@ export function daySummary(sessions, date, unit, today = todayStr()) {
     d.sets.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
   }
   timed.sort((a, b) => a - b);
+  const ends = day.map((w) => w.endedAt).filter((t) => typeof t === 'number');
+  const endedAt = ends.length && day.every((w) => w.endedAt != null || !w.exercises.some((e) => e.sets.some((st) => st.at != null)))
+    ? Math.max(...ends) : null;
   const gaps = [];
   for (let i = 1; i < timed.length; i++) {
     const g = timed[i] - timed[i - 1];
@@ -460,7 +487,9 @@ export function daySummary(sessions, date, unit, today = todayStr()) {
   return {
     sets, reps, exercises: details.length, volume,
     startedAt: timed.length ? timed[0] : null,
-    sessionMs: timed.length >= 2 ? timed[timed.length - 1] - timed[0] : null,
+    endedAt,
+    sessionMs: timed.length && endedAt != null && endedAt >= timed[timed.length - 1] ? endedAt - timed[0]
+      : timed.length >= 2 ? timed[timed.length - 1] - timed[0] : null,
     avgRestMs: gaps.length ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length) : null,
     prs,
     details: details.map((d) => ({ name: d.name, sets: d.sets.map(({ reps: r, weight }) => ({ reps: r, weight })) })),
