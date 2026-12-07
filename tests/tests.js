@@ -12,7 +12,7 @@ import { isDateStr, relativeDate } from '../js/util.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
-  unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays,
+  unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords,
 } from '../js/workouts.js';
 import { startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest, REST_DEFAULT, REST_CHOICES, REST_DEFAULT_CHOICES } from '../js/timer.js';
 
@@ -954,7 +954,7 @@ await test('Update check: the app\'s build name matches the service worker\'s ca
   const cache = sw.match(/const CACHE = '([^']+)'/)?.[1];
   const build = app.match(/const APP_BUILD = '([^']+)'/)?.[1];
   assert(cache && cache === build, `sw.js CACHE (${cache}) and app.js APP_BUILD (${build}) must be the same, or "Update ready" would show every time`);
-  assert(sw.includes("'./fonts/InterVariable.woff2'"), 'the font is saved for offline use');
+  assert(!sw.includes('fonts/'), 'no font file to download: the iPhone system font is used');
 });
 
 await test('Default rest time is in backups; older backups keep the current one', async () => {
@@ -974,6 +974,25 @@ await test('Default rest time is in backups; older backups keep the current one'
   assert((await db.getMeta('restDefault')) === 120, 'older file: setting unchanged');
   const odd = throughFile({ ...wrap(sampleData('o')), settings: { unit: 'kg', restDefault: 7 } });
   assert(validateBackup(odd).ok && validateBackup(odd).restDefault === null, 'an unknown value is ignored, not imported');
+});
+
+await test('Records: heavier or bigger sets get a trophy, ties and the first set do not', () => {
+  const S = (id, date, sets, unit = 'kg') => ({ id, clientId: 'c', date, unit, createdAt: Date.parse(date), exercises: [{ name: 'Bench', sets }] });
+  const sessions = [
+    S('a', '2026-12-01', [{ reps: 10, weight: 20 }, { reps: 10, weight: 20 }]),
+    S('b', '2026-12-03', [{ reps: 8, weight: 25 }, { reps: 10, weight: 20 }]),
+    S('c', '2026-12-05', [{ reps: 12, weight: 20 }, { reps: 10, weight: 28 }]),
+    S('d', '2026-12-09', [{ reps: 20, weight: 50 }]), // future: ignored
+  ];
+  const r = exerciseRecords(sessions, 'bench', 'kg', '2026-12-07');
+  assertEqual([...r.prSets].sort(), ['b:0:0', 'c:0:0', 'c:0:1'], 'heavier (25, then 28 kg) and bigger set (12 × 20 = 240) are records; the 2nd 10 × 20 (a tie) is not');
+  assertEqual([...r.prDays], ['2026-12-05'], 'only the day that beat every earlier day (520 > 400)');
+  assertEqual(r.best.weight, { value: 28, date: '2026-12-05' }, 'heaviest weight');
+  assertEqual(r.best.reps, { value: 12, date: '2026-12-05' }, 'most reps');
+  assertEqual(r.best.dayVolume, { value: 520, date: '2026-12-05' }, 'best day volume');
+  assertEqual(r.days.length, 3, 'chart has one point per past day');
+  const lb = exerciseRecords([S('a', '2026-12-01', [{ reps: 5, weight: 100 }], 'lb'), S('b', '2026-12-02', [{ reps: 5, weight: 50 }])], 'Bench', 'kg', '2026-12-07');
+  assertEqual([...lb.prSets], ['b:0:0'], 'weights in lb and kg are compared in the same unit (50 kg > 100 lb)');
 });
 
 await test('Backups keep set times; old backups without times still import', async () => {

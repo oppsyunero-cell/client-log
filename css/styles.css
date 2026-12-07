@@ -21,22 +21,15 @@
   --dock-h: 142px; /* client bar + tab bar + gaps */
 }
 
-/* Inter, stored with the app (fonts/), so it works offline. No font is loaded from the internet.
-   Weights: titles 600, text and labels 400–500. Nothing heavier than 600. */
-@font-face {
-  font-family: "Inter";
-  src: url("../fonts/InterVariable.woff2") format("woff2");
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
+/* Font: the iPhone system font (SF Pro). Nothing is downloaded, so it works offline.
+   Weights: nav titles and row names 600, text 400, nothing heavier than 700. */
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; background: var(--bg); }
 body {
   margin: 0;
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   font-weight: 400;
   font-size: 17px;
   line-height: 1.35;
@@ -48,7 +41,7 @@ body {
 body.no-scroll { overflow: hidden; }
 button, a, input, select, textarea, label { touch-action: manipulation; }
 button { cursor: pointer; font-family: inherit; }
-h1 { font-size: 34px; font-weight: 600; letter-spacing: -0.02em; margin: 8px 0 6px; line-height: 1.1; }
+h1 { font-size: 34px; font-weight: 700; letter-spacing: -0.02em; margin: 8px 0 6px; line-height: 1.1; }
 h2 { font-size: 22px; font-weight: 600; margin: 28px 0 10px; letter-spacing: -0.01em; }
 p { margin: 8px 0; }
 a { color: var(--green); }
@@ -481,3 +474,92 @@ a.suggest { display: inline-flex; align-items: center; text-decoration: none; }
 .rest-pill.flash { animation: rest-flash 0.5s ease-in-out 6; }
 @keyframes rest-flash { 50% { background: var(--green); color: #000; } }
 .rest-pill.flash .rest-label, .rest-pill.flash .rest-kicker { color: inherit; }
+
+/* =========================================================
+   Exercise screen, Set Graph-style layout (v1.4)
+   ========================================================= */
+body.ex-screen .client-bar, body.ex-screen .gear { display: none; } /* client name is in the top bar */
+body.ex-screen main { padding-top: calc(8px + env(safe-area-inset-top)); padding-bottom: calc(250px + env(safe-area-inset-bottom)); }
+body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom)); }
+.center { text-align: center; }
+
+/* Top bar: ‹ back · title (+ grey line) · Next › */
+.navbar { display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 10px; min-height: 52px; }
+.nav-btn { width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--card); color: var(--text); }
+.nav-btn svg { width: 22px; height: 22px; }
+.nav-title { min-width: 0; text-align: center; }
+.nav-name { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-sub { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-next { min-width: 44px; height: 44px; padding: 0 14px; border-radius: 999px; display: flex; align-items: center; justify-content: center;
+  background: var(--card); color: var(--green); font-size: 15px; font-weight: 600; text-decoration: none; }
+.nav-spacer { width: 44px; }
+
+/* Tabs: a wide pill for the open one, round icon buttons for the rest */
+.ex-tabs { display: flex; gap: 10px; margin: 14px 0 6px; }
+.ex-tab { flex: none; width: 52px; height: 48px; border: 0; border-radius: 999px; display: flex; align-items: center; justify-content: center; gap: 8px;
+  background: var(--card-2); color: var(--text); font: inherit; font-size: 17px; font-weight: 600; }
+.ex-tab svg { width: 22px; height: 22px; flex: none; }
+.ex-tab.on { flex: 1; width: auto; background: var(--text); color: #000; }
+
+/* Days and set rows: flat, full width, thin separators */
+.xday { margin-top: 18px; }
+.xday-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 4px 8px; color: var(--muted);
+  font-size: 20px; font-weight: 600; text-decoration: none; }
+.pr-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; background: #d4a72c; color: #000; font-size: 14px; font-weight: 600; }
+.pr-badge .trophy { width: 15px; height: 15px; }
+.xlist { margin: 0 -16px; background: var(--card); border-top: 0.5px solid var(--line); border-bottom: 0.5px solid var(--line); }
+.xempty { margin: 0; padding: 14px 16px; color: var(--muted); font-size: 15px; }
+.xlist .swipe { margin: 0; }
+.xlist .swipe + .swipe { border-top: 0; }
+.xlist .swipe + .swipe .hset::before { content: ""; position: absolute; top: 0; left: 52px; right: 0; border-top: 0.5px solid var(--line); }
+.xlist .hset { display: grid; grid-template-columns: 26px 1fr auto auto 14px; align-items: center; gap: 10px; padding: 12px 16px; }
+.hset-num { color: var(--muted); font-size: 15px; font-weight: 400; }
+.hset-when { display: flex; flex-direction: column; min-width: 0; }
+.hset-time { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 17px; font-variant-numeric: tabular-nums; }
+.hset-rest { color: var(--muted); font-size: 12px; opacity: 0.8; }
+.trophy { width: 20px; height: 20px; color: #e3b341; flex: none; }
+.xlist .hset-reps, .xlist .hset-weight { font-size: 28px; font-weight: 500; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; line-height: 1; }
+.xlist .hset-reps { min-width: 64px; text-align: right; }
+.xlist .hset-weight { min-width: 86px; }
+.xlist .hset small { font-size: 16px; font-weight: 400; margin-left: 4px; opacity: 0.75; }
+.hset-chev { color: var(--muted); font-size: 22px; line-height: 1; }
+.ex-body .compare { margin-top: 14px; }
+
+/* Chart and Records tabs */
+.chart { margin-top: 14px; }
+.chart-title { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 8px; }
+.chart-now { color: var(--green); font-variant-numeric: tabular-nums; }
+.chart-svg { display: block; width: 100%; height: auto; }
+.chart-axis { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 6px; }
+.records { margin-top: 14px; padding: 4px 16px; }
+.rec-row { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "label val" "label date"; padding: 12px 0; }
+.rec-row + .rec-row { border-top: 0.5px solid var(--line); }
+.rec-label { grid-area: label; align-self: center; color: var(--muted); }
+.rec-val { grid-area: val; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rec-date { grid-area: date; text-align: right; color: var(--muted); font-size: 13px; }
+.hint .trophy { width: 15px; height: 15px; vertical-align: -2px; }
+
+/* Bottom of the exercise screen: + centered, "same as last" next to it, slim rest bar below */
+.dock-top { flex-direction: column; align-items: stretch; }
+.fab-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px; }
+.fab-row .fab { grid-column: 2; margin: 0; width: 68px; height: 68px; font-size: 40px; }
+.fab-same { grid-column: 3; justify-self: start; width: 48px; height: 48px; border: 0; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; background: var(--card-2); color: var(--text); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+.fab-same svg { width: 22px; height: 22px; }
+.rest-pill { flex: none; width: 100%; padding: 4px 6px; border-radius: 999px; }
+.rest-pill:has(.rest-more) { border-radius: 24px; }
+.rest-main { gap: 6px; }
+.rest-ring, .rest-ring svg { width: 46px; height: 46px; }
+.rest-label { flex-direction: row; align-items: baseline; gap: 10px; }
+.rest-time { font-size: 28px; font-weight: 500; letter-spacing: -0.01em; }
+.rest-kicker { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; font-weight: 400; }
+.rest-x { flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: transparent; color: var(--text); }
+.rest-x svg { width: 22px; height: 22px; }
+
+/* On/off switches (Settings → Rest timer) */
+.toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 0.5px solid var(--line); }
+.hint.block { display: block; margin: 2px 0 0; }
+.switch { flex: none; position: relative; width: 51px; height: 31px; border: 0; border-radius: 999px; background: var(--card-3); padding: 0; transition: background 0.2s; }
+.switch span { position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; transition: transform 0.2s; }
+.switch.on { background: var(--green); }
+.switch.on span { transform: translateX(20px); }

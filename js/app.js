@@ -26,10 +26,10 @@ import {
 import {
   workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, addSetToToday,
-  unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays,
+  unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords,
 } from './workouts.js';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -38,6 +38,8 @@ const overlayRoot = document.getElementById('overlay-root');
 const toastEl = document.getElementById('toast');
 const restPillEl = document.getElementById('rest-pill');
 const fabEl = document.getElementById('fab');
+const fabRowEl = document.getElementById('fab-row');
+const fabSameEl = document.getElementById('fab-same');
 const updateBannerEl = document.getElementById('update-banner');
 let swRegistration = null;
 
@@ -64,6 +66,7 @@ let draftTimer = null;
 let clientSummaries = null;
 let renderCount = 0;
 let lastHash = '';
+let prevHash = ''; // the screen before this one (for the ‹ back button)
 let busy = false;        // stops double-taps from saving twice
 
 // Updates: a new version's service worker downloads all its files, then takes over this page.
@@ -72,7 +75,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v10';
+const APP_BUILD = 'client-log-v11';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -120,6 +123,7 @@ async function start() {
     if (document.visibilityState === 'hidden') flushDraft();
     else {
       updateRestPill(); // back from the lock screen: the time left is worked out from the clock
+      holdScreen(); // iPhone drops the "keep screen on" when the app is left
       maybeBackupPrompt('open').catch((err) => console.error(err));
       swRegistration?.update().catch(() => {}); // look for a new version when the app comes back
     }
@@ -144,6 +148,8 @@ async function loadState() {
   state.lastBackupAt = await db.getMeta('lastBackupAt', null);
   state.changesSinceBackup = await db.getMeta('changesSinceBackup', await db.getMeta('workoutsSinceBackup', 0));
   state.lastSetAt = await db.getMeta('lastSetAt', null);
+  soundPrefs.sound = (await db.getMeta('timerSound', true)) !== false; // this phone only, not in backups
+  soundPrefs.warn = (await db.getMeta('restWarn', true)) !== false;
   const savedRest = await db.getMeta('restDefault', REST_DEFAULT); // also re-read after a restore
   restDefault = REST_DEFAULT_CHOICES.includes(savedRest) ? savedRest : REST_DEFAULT;
 }
@@ -302,7 +308,7 @@ async function render() {
   if (logger) { flushDraft(); logger = null; }
   planEdit = null;
   closeOverlay();
-  fabEl.hidden = true; // only the exercise screen shows the +
+  fabRowEl.hidden = true; // only the exercise screen shows the +
   document.body.classList.remove('has-fab');
   const parts = routeParts();
   let tab = '';
@@ -346,10 +352,11 @@ async function render() {
     view = `<div class="notice danger"><strong>Something went wrong.</strong><br>${esc(err.message)}</div>`;
   }
   if (token !== renderCount) return; // a newer screen was requested meanwhile
-  const { html, after } = typeof view === 'string' ? { html: view } : view;
+  const { html, after, screen } = typeof view === 'string' ? { html: view } : view;
   main.innerHTML = html;
+  document.body.classList.toggle('ex-screen', screen === 'ex-screen'); // exercise screen: no client bar or gear
   document.querySelectorAll('[data-tab]').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
-  if (location.hash !== lastHash) window.scrollTo(0, 0);
+  if (location.hash !== lastHash) { window.scrollTo(0, 0); prevHash = lastHash; }
   lastHash = location.hash;
   if (after) after();
   if (main.querySelector('#client-list')) maybeBackupPrompt('clients').catch((err) => console.error(err));
@@ -1551,26 +1558,29 @@ function clockTime(ts) {
   return new Date(ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
-function setRowHtml(it, n, rest, name) {
+const TROPHY = '<svg class="trophy" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 3h10v2h3v3a4 4 0 0 1-4 4h-.3A5 5 0 0 1 13 14.9V18h3v3H8v-3h3v-3.1A5 5 0 0 1 8.3 12H8a4 4 0 0 1-4-4V5h3V3zm0 4H6v1a2 2 0 0 0 1 1.7V7zm10 0v2.7A2 2 0 0 0 18 8V7h-1z"/></svg>';
+
+function setRowHtml(it, n, rest, name, pr = false) {
   const w = it.set.weight == null ? null : convert(it.set.weight, it.unit, state.unit);
-  const meta = [it.set.at != null ? clockTime(it.set.at) : '', rest != null ? `rest ${fmtRest(rest)}` : ''].filter(Boolean).join(' · ');
+  const time = it.set.at != null ? clockTime(it.set.at) : '';
   const ref = `data-session="${esc(it.sessionId)}" data-ex="${it.ex}" data-set="${it.idx}" data-name="${esc(name)}"`;
   // Swipe right: Repeat (green). Swipe left: Delete (red). Tap: edit. See "Swipe on set rows".
   return `<div class="swipe" ${ref} data-reps="${it.set.reps ?? ''}" data-weight="${it.set.weight ?? ''}" data-unit="${esc(it.unit)}">
     <button class="swipe-act swipe-repeat" data-action="swipe-repeat" tabindex="-1">↻ Repeat</button>
     <button class="swipe-act swipe-delete" data-action="swipe-delete" tabindex="-1">Delete</button>
     <button class="hset" data-action="edit-set" ${ref}
-      aria-label="Set ${n}: ${it.set.reps ?? 'no'} reps${w == null ? '' : `, ${esc(fmtNum(w, 2))} ${state.unit}`}. Tap to edit or delete. Swipe right to repeat, left to delete.">
+      aria-label="Set ${n}: ${it.set.reps ?? 'no'} reps${w == null ? '' : `, ${esc(fmtNum(w, 2))} ${state.unit}`}${pr ? ', personal record' : ''}. Tap to edit or delete. Swipe right to repeat, left to delete.">
     <span class="hset-num">${n}</span>
-    <span class="hset-reps">${it.set.reps == null ? '—' : it.set.reps}<small>reps</small></span>
+    <span class="hset-when"><span class="hset-time">${esc(time)}${pr ? TROPHY : ''}</span>${rest != null ? `<span class="hset-rest">rest ${esc(fmtRest(rest))}</span>` : ''}</span>
+    <span class="hset-reps">${it.set.reps == null ? '—' : it.set.reps}<small>rep</small></span>
     <span class="hset-weight">${w == null ? '—' : esc(fmtNum(w, 2))}<small>${w == null ? '' : state.unit}</small></span>
-    ${meta ? `<span class="hset-meta">${esc(meta)}</span>` : ''}
+    <span class="hset-chev" aria-hidden="true">›</span>
   </button></div>`;
 }
 
-function setListHtml(items, name) {
+function setListHtml(items, name, prSets = new Set()) {
   const rests = restGaps(items);
-  return items.map((it, i) => setRowHtml(it, i + 1, rests[i], name)).join('');
+  return items.map((it, i) => setRowHtml(it, i + 1, rests[i], name, prSets.has(`${it.sessionId}:${it.ex}:${it.idx}`))).join('');
 }
 
 // The exercise's real spelling (the most recent one used), or the name as given.
@@ -1581,41 +1591,116 @@ function exerciseDisplayName(sessions, rawName) {
   return sessions.find((w) => w.id === last.sessionId).exercises[last.ex].name.trim();
 }
 
+// Which tab of the exercise screen is open (Sets / Chart / Records). Back to Sets for a new exercise.
+let exTab = { name: '', tab: 'sets' };
+
+const ICONS = {
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+  sets: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6v12M3 9v6M18 6v12M21 9v6M6 12h12"/></svg>',
+  chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 20h18"/><path d="M4 16l5-5 4 3 7-8"/><path d="M16 6h4v4"/></svg>',
+  timer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9.5 2.5h5"/></svg>',
+  records: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 3h10v2h3v3a4 4 0 0 1-4 4h-.3A5 5 0 0 1 13 14.9V18h3v3H8v-3h3v-3.1A5 5 0 0 1 8.3 12H8a4 4 0 0 1-4-4V5h3V3zm0 4H6v1a2 2 0 0 0 1 1.7V7zm10 0v2.7A2 2 0 0 0 18 8V7h-1z"/></svg>',
+  same: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg>',
+};
+
+function dayHeading(date, today) {
+  if (date === today) return 'Today';
+  return relativeDate(date) === 'Yesterday' ? 'Yesterday' : formatDate(date);
+}
+
+function exTabsHtml(tab) {
+  const t = (id, label) => `<button class="ex-tab${tab === id ? ' on' : ''}" data-action="ex-tab" data-t="${id}" aria-pressed="${tab === id}" aria-label="${label}">${ICONS[id]}${tab === id ? `<span>${label}</span>` : ''}</button>`;
+  return `<div class="ex-tabs" role="group" aria-label="Exercise views">
+    ${t('sets', 'Sets')}${t('chart', 'Chart')}
+    <button class="ex-tab" data-action="rest-settings" aria-label="Rest timer settings">${ICONS.timer}</button>
+    ${t('records', 'Records')}
+  </div>`;
+}
+
+function setsTabHtml(c, sessions, name, today, rec) {
+  const todayItems = exerciseSets(sessions, name, today);
+  const history = exerciseHistory(sessions, name);
+  const cmp = compareLatest(history, state.unit);
+  const earlierDates = [...new Set(history.filter((h) => h.date < today).map((h) => h.date))];
+  const dayBlock = (date, items, empty) => `<section class="xday">
+      <a class="xday-head" href="#/day/${esc(date)}"><span>${esc(dayHeading(date, today))} <span aria-hidden="true">›</span></span>${rec.prDays.has(date) ? `<span class="pr-badge">${TROPHY} Volume</span>` : ''}</a>
+      <div class="xlist">${items.length ? setListHtml(items, name, rec.prSets) : `<p class="xempty">${empty}</p>`}</div>
+    </section>`;
+  return `${dayBlock(today, exerciseSets(sessions, name, today), 'No sets yet today. Tap <strong>+</strong> to log one.')}
+    ${cmp ? compareCardHtml(cmp) : ''}
+    ${earlierDates.map((date) => dayBlock(date, exerciseSets(sessions, name, date), 'No sets recorded')).join('')}
+    ${!todayItems.length && !earlierDates.length ? `<p class="muted small center">${esc(c.name)} hasn’t logged this exercise yet.</p>` : ''}`;
+}
+
+// A small line chart (inline SVG, no library), oldest day on the left.
+function lineChartHtml(title, points, fmt) {
+  const pts = points.filter((p) => p.value != null);
+  if (pts.length < 2) return `<section class="card chart"><div class="chart-title">${esc(title)}</div><p class="muted small no-margin">Log this exercise on at least two days to see a chart.</p></section>`;
+  const W = 320; const H = 140; const P = 10;
+  const vals = pts.map((p) => p.value);
+  let lo = Math.min(...vals); let hi = Math.max(...vals);
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const x = (i) => P + (i * (W - 2 * P)) / (pts.length - 1);
+  const y = (v) => H - P - ((v - lo) * (H - 2 * P)) / (hi - lo);
+  const line = pts.map((p, i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
+  const last = pts[pts.length - 1];
+  return `<section class="card chart">
+    <div class="chart-title">${esc(title)} <span class="chart-now">${esc(fmt(last.value))}</span></div>
+    <svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img" aria-label="${esc(title)} from ${esc(formatDateShort(pts[0].date))} to ${esc(formatDateShort(last.date))}">
+      <polyline points="${line}" fill="none" stroke="var(--green)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+      ${pts.map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3.5" fill="var(--green)"/>`).join('')}
+    </svg>
+    <div class="chart-axis"><span>${esc(formatDateShort(pts[0].date))}</span><span>min ${esc(fmt(Math.min(...vals)))} · max ${esc(fmt(Math.max(...vals)))}</span><span>${esc(formatDateShort(last.date))}</span></div>
+  </section>`;
+}
+
+function chartTabHtml(rec) {
+  const u = state.unit;
+  const recent = rec.days.slice(-20);
+  return `${lineChartHtml('Heaviest weight per day', recent.map((d) => ({ date: d.date, value: d.topWeight })), (v) => `${fmtNum(v, 1)} ${u}`)}
+    ${lineChartHtml('Total volume per day', recent.map((d) => ({ date: d.date, value: d.volume || null })), (v) => `${Math.round(v).toLocaleString('en-GB')} ${u}`)}
+    ${rec.days.length > 20 ? '<p class="hint">Showing the last 20 days.</p>' : ''}`;
+}
+
+function recordsTabHtml(rec) {
+  const u = state.unit;
+  const row = (label, r, fmt) => `<div class="rec-row"><span class="rec-label">${esc(label)}</span>
+      <span class="rec-val">${r ? esc(fmt(r)) : '—'}</span><span class="rec-date">${r ? esc(formatDateShort(r.date)) : ''}</span></div>`;
+  return `<section class="card records">
+    ${row('Heaviest weight', rec.best.weight, (r) => `${fmtNum(r.value, 2)} ${u}`)}
+    ${row('Most reps in a set', rec.best.reps, (r) => `${r.value} reps`)}
+    ${row('Best set (reps × weight)', rec.best.setVolume, (r) => `${r.reps} × ${fmtNum(r.weight, 2)} ${u}`)}
+    ${row('Best day volume', rec.best.dayVolume, (r) => `${Math.round(r.value).toLocaleString('en-GB')} ${u}`)}
+  </section>
+  <p class="hint">${TROPHY} marks a set that beat every earlier set (heavier, or more reps × weight). A gold “Volume” badge marks a day with the most total volume so far.</p>`;
+}
+
 async function viewExercise(rawName, ctx = null) {
   const c = selectedClient();
   if (!c) return noClientView();
   const sessions = await db.getByClient('workouts', c.id);
   const name = exerciseDisplayName(sessions, rawName);
   if (!name) return notFound('exercise');
+  if (exTab.name !== exerciseKey(name)) exTab = { name: exerciseKey(name), tab: 'sets' };
   const today = todayStr();
-  const todayItems = exerciseSets(sessions, name, today);
-  const history = exerciseHistory(sessions, name);
-  const cmp = compareLatest(history, state.unit);
-  const earlierDates = [...new Set(history.filter((h) => h.date < today).map((h) => h.date))];
+  const rec = exerciseRecords(sessions, name, state.unit, today);
 
-  // Moving through a workout: one full row under today's sets, and a small "Next ›" in the header.
+  // Moving through a workout: "Next ›" in the top bar ("Finish" on the last exercise).
   const base = ctx ? `#/plan/${encodeURIComponent(ctx.plan.id)}/ex/` : '';
   const last = ctx && ctx.index >= ctx.plan.exercises.length - 1;
   const nextHref = ctx ? (last ? `#/day/${today}` : `${base}${ctx.index + 1}`) : '';
-  const nav = ctx ? `<div class="ex-nav">
-      ${ctx.index > 0 ? `<a class="btn secondary" href="${base}${ctx.index - 1}">‹ Previous</a>` : '<span></span>'}
-      <a class="btn secondary" href="${nextHref}">${last ? 'Finish ›' : 'Next exercise ›'}</a>
-    </div>` : '';
+  const backHref = ctx ? `#/plan/${encodeURIComponent(ctx.plan.id)}` : '#/exercises';
+  const sub = [c.name, ctx ? ctx.plan.name : '', ctx ? `${ctx.index + 1} of ${ctx.plan.exercises.length}` : ''].filter(Boolean).join(' · ');
 
-  const html = `<div class="ex-head"><h1>${esc(name)}</h1>${ctx ? `<a class="ex-next-mini" href="${nextHref}">${last ? 'Finish ›' : 'Next ›'}</a>` : ''}</div>
-    <p class="subtitle">${ctx ? `${esc(ctx.plan.name)} · ${ctx.index + 1} of ${ctx.plan.exercises.length} · ` : ''}For ${esc(c.name)} · weights in ${state.unit}</p>
-    <section class="card today-block">
-      <div class="today-head"><span>Today</span><span class="muted small">${plural(todayItems.length, 'set')}</span></div>
-      ${todayItems.length ? setListHtml(todayItems, name) : '<p class="muted small no-margin">No sets yet today. Tap <strong>+</strong> to log one.</p>'}
-    </section>
-    ${nav}
-    ${cmp ? compareCardHtml(cmp) : ''}
-    ${earlierDates.map((date) => `<div class="hday">
-        <div class="hday-head"><span>${esc(formatDate(date))}</span><span class="date">${esc(relativeDate(date))}</span></div>
-        <div class="card hcard">${setListHtml(exerciseSets(sessions, name, date), name) || '<p class="muted small no-margin">No sets recorded</p>'}</div>
-      </div>`).join('')}
-    ${!todayItems.length && !earlierDates.length ? `<p class="muted small">${esc(c.name)} hasn’t logged this exercise yet.</p>` : ''}`;
-  return { html, after: () => showFab(name) };
+  const body = exTab.tab === 'chart' ? chartTabHtml(rec) : exTab.tab === 'records' ? recordsTabHtml(rec) : setsTabHtml(c, sessions, name, today, rec);
+  const html = `<header class="navbar">
+      <a class="nav-btn" href="${backHref}" data-action="nav-back" aria-label="Back">${ICONS.back}</a>
+      <div class="nav-title"><h1 class="nav-name">${esc(name)}</h1><div class="nav-sub">${esc(sub)} · ${state.unit}</div></div>
+      ${ctx ? `<a class="nav-next" href="${nextHref}">${last ? 'Finish' : 'Next ›'}</a>` : '<span class="nav-spacer"></span>'}
+    </header>
+    ${exTabsHtml(exTab.tab)}
+    <div class="ex-body">${body}</div>`;
+  return { html, after: () => { if (exTab.tab === 'sets') showFab(name); }, screen: 'ex-screen' }; // + only on the Sets tab
 }
 
 async function viewPlanExercise(id, index) {
@@ -1631,10 +1716,21 @@ async function viewPlanExercise(id, index) {
 
 // The big green + (only on the exercise screen).
 function showFab(name) {
-  fabEl.hidden = false;
+  fabRowEl.hidden = false;
   document.body.classList.add('has-fab');
   fabEl.dataset.name = name;
   fabEl.setAttribute('aria-label', `Log a set of ${name}`);
+  fabSameEl.dataset.name = name;
+}
+
+// Small round button next to the +: log the same reps and weight as the last set of this exercise.
+async function repeatLastSet(name) {
+  const c = selectedClient();
+  if (!c) return;
+  const sessions = await db.getByClient('workouts', c.id);
+  const prev = previousSet(sessions, name);
+  if (!prev || (prev.set.reps == null && prev.set.weight == null)) { toast('No earlier set to copy yet. Tap + to log one.'); return; }
+  await logNewSet(c, name, { reps: prev.set.reps, weight: prev.set.weight }, prev.unit, 'Same as last set');
 }
 
 // ---------- The set sheet: add a set, or edit / delete one ----------
@@ -1999,11 +2095,8 @@ async function viewSettings() {
     </div>
     <p class="hint">Used for new entries and for showing weights. Saved records keep the unit they were entered in, so switching never changes your data.</p>
 
-    <h2>Default rest time</h2>
-    <div class="segmented wrap" role="group" aria-label="Default rest time">
-      ${REST_DEFAULT_CHOICES.map((s) => `<button data-action="set-rest-default" data-s="${s}" class="${s === restDefault ? 'on' : ''}">${restLabel(s)}</button>`).join('')}
-    </div>
-    <p class="hint">The rest timer starts at this after every set, for every exercise. −15 / +15 and the quick lengths change only the current rest.</p>
+    <h2>Rest timer</h2>
+    <div id="rest-settings">${restSettingsHtml()}</div>
 
     <h2>Backup file</h2>
     ${backupLine()}
@@ -2235,9 +2328,11 @@ async function startRestTimer(exercise, clientId) {
   clearTimeout(restHideTimer);
   saveRest();
   drawRestPill();
+  holdScreen();
 }
 
 function stopRestTimer() {
+  releaseScreen();
   rest = null;
   restMoreOpen = false;
   clearTimeout(restHideTimer);
@@ -2279,12 +2374,11 @@ function drawRestPill() {
     <div class="rest-main">
       <button class="rest-ring" data-action="rest-more" aria-expanded="${restMoreOpen}" aria-label="Rest timer options">
         <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16" class="ring-bg"/><circle cx="20" cy="20" r="16" class="ring-fg" stroke-dasharray="${RING}"/></svg>
-        <span class="rest-time" role="timer" aria-live="off"></span>
       </button>
       <button class="rest-label" data-action="rest-more" aria-expanded="${restMoreOpen}">
-        <span class="rest-kicker"></span><span class="rest-name">${esc(rest.exercise)}</span>
+        <span class="rest-time" role="timer" aria-live="off"></span><span class="rest-kicker"></span>
       </button>
-      <button class="rest-btn skip" data-action="rest-skip">${rest.done ? 'Close' : 'Skip'}</button>
+      <button class="rest-x" data-action="rest-skip" aria-label="${rest.done ? 'Close rest timer' : 'Skip rest'}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>`;
   updateRestPill();
   if (!rest.done) restTick = setInterval(updateRestPill, 250);
@@ -2301,7 +2395,13 @@ function updateRestPill() {
   if (!timeEl) return;
   timeEl.textContent = rest.done ? '0:00' : fmtCountdown(left);
   ring.style.strokeDashoffset = String(RING * (1 - fractionLeft(rest, now)));
-  label.querySelector('.rest-kicker').textContent = rest.done ? 'Rest over' : (restMoreOpen ? 'Rest · tap to close' : 'Rest · tap for options');
+  label.querySelector('.rest-kicker').textContent = rest.done ? `Rest over · ${rest.exercise}` : `Next set · ${rest.exercise}`;
+  // 3-second warning: one soft tick, once, only while the app is open.
+  if (!rest.done && !rest.warned && left > 0 && left <= 3000 && soundPrefs.warn && document.visibilityState === 'visible') {
+    rest.warned = true;
+    saveRest();
+    playTick();
+  }
   if (!rest.done && left === 0) finishRest(now);
 }
 
@@ -2311,8 +2411,9 @@ function finishRest(now) {
   rest = { ...rest, done: true };
   saveRest();
   drawRestPill();
+  releaseScreen();
   if (live) {
-    playBeep();
+    if (soundPrefs.sound) playAlert();
     restPillEl.classList.remove('flash');
     void restPillEl.offsetWidth; // restart the animation
     restPillEl.classList.add('flash');
@@ -2320,33 +2421,104 @@ function finishRest(now) {
   restHideTimer = setTimeout(stopRestTimer, 8000);
 }
 
-// Sound: iPhone only allows it after a tap, so the sound is "unlocked" when a set is saved.
+// Sound: iPhone only allows it after a tap, so the sound is "unlocked" on the tap that saves a set.
+// audioSession "playback" (newer iOS) lets it play even when the phone is on silent.
+// It can only play while the app is open on screen: iPhone pauses web apps in the background.
+const soundPrefs = { sound: true, warn: true }; // Settings → Rest timer sound (this phone only)
 let audioCtx = null;
 function unlockSound() {
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* older iOS */ }
   try {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (audioCtx.state === 'suspended') audioCtx.resume();
   } catch { /* no sound on this device */ }
 }
 
-function playBeep() {
-  window.restBeeps = (window.restBeeps || 0) + 1; // lets the automated test see a beep happened
+function tone(freq, start, length, peak) {
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(peak, start + 0.015);
+  gain.gain.setValueAtTime(peak, start + length - 0.04);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + length);
+  osc.connect(gain).connect(audioCtx.destination);
+  osc.start(start);
+  osc.stop(start + length + 0.02);
+}
+
+// End of rest: 3 rising beeps, twice (~2 s).
+function playAlert() {
+  window.restBeeps = (window.restBeeps || 0) + 1; // lets automated tests see it happened
   if (!audioCtx) return;
   try {
     if (audioCtx.state === 'suspended') audioCtx.resume();
-    const t = audioCtx.currentTime;
-    for (const off of [0, 0.22, 0.44]) {
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.frequency.value = 880;
-      gain.gain.setValueAtTime(0.0001, t + off);
-      gain.gain.exponentialRampToValueAtTime(0.35, t + off + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + off + 0.16);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(t + off);
-      osc.stop(t + off + 0.18);
+    const t = audioCtx.currentTime + 0.05;
+    for (const round of [0, 1.0]) {
+      [880, 1175, 1568].forEach((f, i) => tone(f, t + round + i * 0.22, 0.18, 0.9));
     }
   } catch { /* ignore */ }
+}
+
+// 3 seconds left: one short, soft tick.
+function playTick() {
+  window.restTicks = (window.restTicks || 0) + 1;
+  if (!audioCtx) return;
+  try {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    tone(1046, audioCtx.currentTime + 0.02, 0.08, 0.4);
+  } catch { /* ignore */ }
+}
+
+// Keep the screen on while a rest timer runs, so the phone doesn't lock (and silence the alert).
+let wakeLock = null;
+async function holdScreen() {
+  if (!('wakeLock' in navigator) || wakeLock || document.visibilityState !== 'visible' || !rest || rest.done) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } catch { wakeLock = null; /* not allowed right now (e.g. low battery mode) */ }
+}
+function releaseScreen() {
+  const lock = wakeLock;
+  wakeLock = null;
+  lock?.release().catch(() => {});
+}
+
+async function setSoundPref(key, on) {
+  soundPrefs[key] = on;
+  await db.setMeta(key === 'sound' ? 'timerSound' : 'restWarn', on);
+}
+
+function restSettingsHtml() {
+  const sw = (key, label, hint) => `<div class="toggle-row"><span><strong>${label}</strong><span class="hint block">${hint}</span></span>
+    <button class="switch${soundPrefs[key] ? ' on' : ''}" role="switch" aria-checked="${soundPrefs[key]}" aria-label="${label}" data-action="rest-pref" data-k="${key}"><span></span></button></div>`;
+  return `<div class="segmented wrap" role="group" aria-label="Default rest time">
+      ${REST_DEFAULT_CHOICES.map((s) => `<button data-action="set-rest-default" data-s="${s}" class="${s === restDefault ? 'on' : ''}">${restLabel(s)}</button>`).join('')}
+    </div>
+    <p class="hint">The rest timer starts at this after every set, for every exercise. Tapping the timer lets you change only the current rest.</p>
+    ${sw('sound', 'Timer sound', 'Beeps when the rest is over.')}
+    ${sw('warn', '3-second warning', 'A short tick 3 seconds before the end.')}
+    <button class="btn secondary block" data-action="rest-test-sound">▶ Test sound</button>
+    <p class="hint">Sound only plays while the app is open on screen. The screen stays on during a rest so the phone doesn’t lock. If you hear nothing, turn the volume up.</p>`;
+}
+
+function openRestSettings() {
+  closeOverlay();
+  overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Rest timer">
+      <div class="row-between"><h2 class="no-margin">Rest timer</h2><button class="btn ghost small" data-action="close-overlay">Done</button></div>
+      <div id="rest-settings">${restSettingsHtml()}</div>
+    </div>`;
+  document.body.classList.add('no-scroll');
+}
+
+// Redraw the rest settings wherever they're shown (sheet or Settings page).
+async function refreshRestSettings() {
+  const box = document.getElementById('rest-settings');
+  if (box) box.innerHTML = restSettingsHtml();
+  else await render();
 }
 
 // ===================================================================
@@ -2492,8 +2664,11 @@ const actions = {
   'set-rest-default': async (el) => {
     await setRestDefault(Number(el.dataset.s));
     toast(`Rest timer starts at ${restLabel(restDefault)}`);
-    await render();
+    await refreshRestSettings();
   },
+  'rest-settings': () => openRestSettings(),
+  'rest-pref': async (el) => { await setSoundPref(el.dataset.k, !soundPrefs[el.dataset.k]); await refreshRestSettings(); },
+  'rest-test-sound': () => { playAlert(); },
   'ask-persist': async () => {
     await checkStorage();
     toast(state.persist === true ? 'Storage is now guaranteed' : 'The phone still hasn’t agreed. Keep backing up.');
@@ -2534,6 +2709,13 @@ const actions = {
   'plan-delete': () => deletePlan(),
   // Exercise history
   'add-set-open': (el) => openSetSheet({ mode: 'add', name: el.dataset.name }),
+  'repeat-last': (el) => repeatLastSet(el.dataset.name),
+  'ex-tab': async (el) => { exTab.tab = el.dataset.t; await render(); },
+  'nav-back': (el) => {
+    // Back to wherever the exercise was opened from; the link's own address if there's no history.
+    if (prevHash && prevHash !== location.hash) history.back();
+    else location.hash = el.getAttribute('href');
+  },
   'edit-set': (el) => openSetSheet({ mode: 'edit', name: el.dataset.name, sessionId: el.dataset.session, ex: Number(el.dataset.ex), idx: Number(el.dataset.set) }),
   'sheet-same': (el) => sheetSame(el.closest('form')),
   'delete-set': (el) => deleteSet(el.closest('form')),
@@ -2565,7 +2747,7 @@ const actions = {
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
 const SLOW_ACTIONS = new Set(['save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
-  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'swipe-delete', 'swipe-repeat', 'toast-undo']);
+  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
 
 async function onClick(e) {
   // The click that ends a swipe is not a tap. A tap on an open row's set closes the row.
@@ -2582,7 +2764,7 @@ async function onClick(e) {
   const fn = actions[name];
   if (!fn) return;
   e.preventDefault();
-  if (name === 'add-set-open' || name === 'swipe-repeat' || name.startsWith('rest-')) unlockSound(); // during the tap (see onSubmit)
+  if (name === 'add-set-open' || name === 'swipe-repeat' || name === 'repeat-last' || name.startsWith('rest-')) unlockSound(); // during the tap (see onSubmit)
   if (LOGGER_ACTIONS.has(name) && !logger) return;
   if (PLAN_ACTIONS.has(name) && !planEdit) return;
   if (SLOW_ACTIONS.has(name)) {

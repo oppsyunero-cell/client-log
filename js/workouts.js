@@ -361,3 +361,51 @@ export function groupDays(sessions) {
   }
   return [...map.values()].sort((a, b) => (a.date < b.date ? 1 : -1));
 }
+
+// ===================================================================
+// Records and chart for one exercise (Sets / Chart / Records tabs)
+// ===================================================================
+
+// Personal records for one exercise, up to `today`, in `unit`.
+//   prSets: Set of "sessionId:ex:idx" for sets that beat every earlier set of this exercise,
+//           by heavier weight or bigger set volume (reps × weight). The very first set isn't a record.
+//   prDays: Set of dates whose total volume beat every earlier day (the first day isn't a record).
+//   best:   { weight, reps, setVolume, dayVolume }, each { value, date } or null.
+//   days:   [{ date, topWeight, volume }] oldest first, for the chart (days with sets only).
+export function exerciseRecords(sessions, name, unit, today = todayStr()) {
+  const items = exerciseSets(pastSessions(sessions, today), name);
+  const prSets = new Set();
+  const prDays = new Set();
+  const best = { weight: null, reps: null, setVolume: null, dayVolume: null };
+  const byDay = new Map();
+  let maxW = null;
+  let maxV = null;
+  let seen = 0;
+  for (const it of items) {
+    const { reps, weight } = it.set;
+    const w = weight == null ? null : convert(weight, it.unit, unit);
+    const v = reps != null && w != null ? reps * w : null;
+    if (seen > 0 && ((w != null && maxW != null && w > maxW) || (v != null && maxV != null && v > maxV))) {
+      prSets.add(`${it.sessionId}:${it.ex}:${it.idx}`);
+    }
+    if (w != null && (maxW == null || w > maxW)) maxW = w;
+    if (v != null && (maxV == null || v > maxV)) maxV = v;
+    if (reps != null || w != null) seen += 1;
+    if (w != null && (!best.weight || w > best.weight.value)) best.weight = { value: w, date: it.date };
+    if (reps != null && (!best.reps || reps > best.reps.value)) best.reps = { value: reps, date: it.date };
+    if (v != null && (!best.setVolume || v > best.setVolume.value)) best.setVolume = { value: v, date: it.date, reps, weight: w };
+    const d = byDay.get(it.date) || { date: it.date, topWeight: null, volume: 0, sets: 0 };
+    if (w != null && (d.topWeight == null || w > d.topWeight)) d.topWeight = w;
+    if (v != null) d.volume += v;
+    d.sets += 1;
+    byDay.set(it.date, d);
+  }
+  const days = [...byDay.values()].sort((a, b) => (a.date < b.date ? -1 : 1));
+  let maxDay = null;
+  days.forEach((d, i) => {
+    if (i > 0 && d.volume > 0 && (maxDay == null || d.volume > maxDay)) prDays.add(d.date);
+    if (maxDay == null || d.volume > maxDay) maxDay = d.volume;
+    if (d.volume > 0 && (!best.dayVolume || d.volume > best.dayVolume.value)) best.dayVolume = { value: d.volume, date: d.date };
+  });
+  return { prSets, prDays, best, days: days.map(({ date, topWeight, volume }) => ({ date, topWeight, volume })) };
+}

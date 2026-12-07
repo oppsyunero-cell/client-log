@@ -63,7 +63,7 @@ Dark, native-iPhone style: black background, dark grey rounded cards, iPhone sys
 - It only counts as a swipe after a clearly sideways move, so scrolling up and down never triggers it. A short swipe snaps the row open; tapping a set still opens it to edit.
 
 ### Look
-- Font: **Inter** (variable), stored with the app, so it works offline; never loaded from the internet. Titles 600 with −0.02em, text and labels 400–500, nothing heavier than 600; big set numbers 600 with tabular figures.
+- Font: the **iPhone system font (SF Pro)**, nothing downloaded. Nav titles and row names 600, text 400, nothing heavier than 700; big set numbers 500 with tabular figures.
 
 ### Updates
 - Settings shows the app version. When a new version has been downloaded, a banner at the top says **Update ready · Tap to reload**.
