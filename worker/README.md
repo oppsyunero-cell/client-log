@@ -33,6 +33,9 @@ export const PUSH_URL = 'https://liftly-push.<you>.workers.dev';   // from "wran
 export const VAPID_PUBLIC_KEY = '...';                             // the PUBLIC key only
 ```
 
+Also allow the service in the app's security rule: in `index.html`, add the URL to
+`connect-src` in the Content-Security-Policy (e.g. `connect-src 'self' https://liftly-push.<you>.workers.dev;`).
+
 Bump `CACHE` in `sw.js` and `APP_BUILD`/`APP_VERSION` in `js/app.js`, commit and push.
 
 Check it: open `https://liftly-push.<you>.workers.dev/health` → `{"ok":true,"ready":true}`.

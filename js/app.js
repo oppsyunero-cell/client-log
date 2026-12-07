@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.7.3';
+const APP_VERSION = '1.7.4';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -77,7 +77,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v18';
+const APP_BUILD = 'client-log-v19';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -2558,14 +2558,22 @@ function watchViewport() {
     const el = document.activeElement;
     return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
   };
+  const standalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
   const place = () => {
     raf = 0;
     let fix = 0;
-    if (vv && !typing()) { // while typing, the keyboard really does cover the bottom: leave it
-      const gap = Math.round(vv.height + vv.offsetTop - window.innerHeight);
-      if (gap > 2) fix = gap;
+    if (!typing()) { // while typing, the keyboard really does cover the bottom: leave it
+      // 1) Visible area reaches further down than the layout (visualViewport is right, layout is short).
+      if (vv) fix = Math.max(fix, Math.round(vv.height + vv.offsetTop - window.innerHeight));
+      // 2) Both are short. A home-screen app always fills the whole screen (portrait only),
+      //    so the real bottom is the screen height.
+      //    Only for a big gap (the bug is ~300 pt), never for a status-bar-sized one (~50 pt).
+      if (standalone() && window.screen?.height > window.screen?.width) {
+        const gap = Math.round(window.screen.height - window.innerHeight);
+        if (gap > 100 && gap < window.screen.height / 2) fix = Math.max(fix, gap);
+      }
     }
-    root.style.setProperty('--vv-fix', `${fix}px`);
+    root.style.setProperty('--vv-fix', `${fix > 2 ? fix : 0}px`);
   };
   const schedule = () => { if (!raf) raf = requestAnimationFrame(place); };
   // Nudge iPhone to recalculate its layout (a no-op scroll), then measure.
