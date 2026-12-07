@@ -1,0 +1,13 @@
+{
+  "name": "liftly-push",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "keys": "node scripts/vapid-keys.mjs",
+    "test": "node test/webpush.test.mjs && node test/worker.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

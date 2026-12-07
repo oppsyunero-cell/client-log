@@ -29,8 +29,9 @@ import {
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
 } from './workouts.js';
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
+import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -76,7 +77,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v14';
+const APP_BUILD = 'client-log-v15';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -121,15 +122,16 @@ async function start() {
   document.addEventListener('pointerup', onSwipeUp);
   document.addEventListener('pointercancel', onSwipeUp);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushDraft();
+    if (document.visibilityState === 'hidden') { flushDraft(); scheduleRestPush(); }
     else {
+      cancelRestPush();
       updateRestPill(); // back from the lock screen: the time left is worked out from the clock
       holdScreen(); // iPhone drops the "keep screen on" when the app is left
       maybeBackupPrompt('open').catch((err) => console.error(err));
       swRegistration?.update().catch(() => {}); // look for a new version when the app comes back
     }
   });
-  window.addEventListener('pagehide', flushDraft);
+  window.addEventListener('pagehide', () => { flushDraft(); scheduleRestPush(); });
   window.addEventListener('hashchange', render);
   if (!location.hash) history.replaceState(null, '', '#/clients');
   await render();
@@ -151,6 +153,7 @@ async function loadState() {
   state.lastSetAt = await db.getMeta('lastSetAt', null);
   soundPrefs.sound = (await db.getMeta('timerSound', true)) !== false; // this phone only, not in backups
   soundPrefs.warn = (await db.getMeta('restWarn', true)) !== false;
+  pushState.sub = await db.getMeta('pushSub', null); // this phone only, not in backups
   const savedRest = await db.getMeta('restDefault', REST_DEFAULT); // also re-read after a restore
   restDefault = REST_DEFAULT_CHOICES.includes(savedRest) ? savedRest : REST_DEFAULT;
 }
@@ -2535,6 +2538,76 @@ async function setSoundPref(key, on) {
   await db.setMeta(key === 'sound' ? 'timerSound' : 'restWarn', on);
 }
 
+// ===================================================================
+// Rest alert when the app is closed (push notification)
+// iPhone freezes a web app as soon as you leave it, so it can't beep. Instead, when you leave
+// during a rest, the app asks the push service (worker/) to send "Rest over" at the end time.
+// Coming back cancels it, so you never get the beep AND a notification.
+// ===================================================================
+const pushState = { sub: null, scheduled: false, busy: false };
+
+function pushSupported() {
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+}
+const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+
+function postPush(path, body) {
+  // keepalive: lets the request finish even though iPhone is freezing the app right now.
+  return fetch(`${PUSH_URL}${path}`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+function scheduleRestPush() {
+  if (!PUSH_URL || !pushState.sub || !rest || rest.done || rest.endsAt - Date.now() < 3000) return;
+  pushState.scheduled = true;
+  postPush('/schedule', { subscription: pushState.sub, endsAt: rest.endsAt, title: 'Rest over', body: `Next set · ${rest.exercise}` }).catch(() => {});
+}
+
+function cancelRestPush() {
+  if (!pushState.scheduled || !pushState.sub) return;
+  pushState.scheduled = false;
+  postPush('/cancel', { endpoint: pushState.sub.endpoint }).catch(() => {});
+}
+
+async function enablePush() {
+  if (!PUSH_URL || !VAPID_PUBLIC_KEY) { toast('The alert service isn’t set up yet.'); return; }
+  if (!pushSupported()) { toast('This phone or browser can’t show notifications from Liftly.'); return; }
+  if (!isStandalone()) { toast('Open Liftly from your home screen to turn this on.'); return; }
+  const permission = await Notification.requestPermission(); // must run straight from the tap
+  if (permission !== 'granted') { toast('Notifications are off for Liftly. Turn them on in iPhone Settings → Notifications → Liftly.'); await refreshRestSettings(); return; }
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const key = Uint8Array.from(atob(VAPID_PUBLIC_KEY.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((VAPID_PUBLIC_KEY.length + 3) % 4)), (c) => c.charCodeAt(0));
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    pushState.sub = sub.toJSON();
+    await db.setMeta('pushSub', pushState.sub);
+    toast('Rest alerts on. Leave the app during a rest to get one.');
+  } catch (err) {
+    console.error(err);
+    toast('Couldn’t turn on alerts. Try again in a moment.');
+  }
+  await refreshRestSettings();
+}
+
+async function disablePush() {
+  cancelRestPush();
+  try { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); await sub?.unsubscribe(); } catch { /* ignore */ }
+  pushState.sub = null;
+  await db.setMeta('pushSub', null);
+  await refreshRestSettings();
+}
+
+function pushSettingsHtml() {
+  const on = Boolean(pushState.sub);
+  let note = 'When you leave the app during a rest, you get a “Rest over” notification at the end. Only the end time and exercise name are sent, never client details.';
+  let disabled = false;
+  if (!PUSH_URL || !VAPID_PUBLIC_KEY) { note = 'Not set up yet: the alert service needs to be switched on once (see worker/README.md).'; disabled = true; }
+  else if (!pushSupported()) { note = 'This phone or browser can’t show notifications from a web app (iPhone needs iOS 16.4 or later).'; disabled = true; }
+  else if (!isStandalone()) { note = 'Open Liftly from your home screen (not Safari) to turn this on.'; disabled = true; }
+  else if (Notification.permission === 'denied') { note = 'Notifications are blocked. Turn them on in iPhone Settings → Notifications → Liftly, then come back here.'; disabled = true; }
+  return `<div class="toggle-row"><span><strong>Alert when the app is closed</strong><span class="hint block">${note}</span></span>
+    <button class="switch${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="Alert when the app is closed" data-action="rest-push" ${disabled && !on ? 'disabled' : ''}><span></span></button></div>`;
+}
+
 function restSettingsHtml() {
   const sw = (key, label, hint) => `<div class="toggle-row"><span><strong>${label}</strong><span class="hint block">${hint}</span></span>
     <button class="switch${soundPrefs[key] ? ' on' : ''}" role="switch" aria-checked="${soundPrefs[key]}" aria-label="${label}" data-action="rest-pref" data-k="${key}"><span></span></button></div>`;
@@ -2544,8 +2617,9 @@ function restSettingsHtml() {
     <p class="hint">The rest timer starts at this after every set, for every exercise. Tapping the timer lets you change only the current rest.</p>
     ${sw('sound', 'Timer sound', 'Beeps when the rest is over.')}
     ${sw('warn', '3-second warning', 'A short tick 3 seconds before the end.')}
+    ${pushSettingsHtml()}
     <button class="btn secondary block" data-action="rest-test-sound">▶ Test sound</button>
-    <p class="hint">Sound only plays while the app is open on screen. The screen stays on during a rest so the phone doesn’t lock. If you hear nothing, turn the volume up.</p>`;
+    <p class="hint">The beep only plays while the app is open on screen, and the screen stays on during a rest. If you hear nothing, turn the volume up.</p>`;
 }
 
 function openRestSettings() {
@@ -2713,6 +2787,7 @@ const actions = {
   'rest-settings': () => openRestSettings(),
   'rest-pref': async (el) => { await setSoundPref(el.dataset.k, !soundPrefs[el.dataset.k]); await refreshRestSettings(); },
   'rest-test-sound': () => { playAlert(); },
+  'rest-push': async () => { if (pushState.sub) await disablePush(); else await enablePush(); },
   'ask-persist': async () => {
     await checkStorage();
     toast(state.persist === true ? 'Storage is now guaranteed' : 'The phone still hasn’t agreed. Keep backing up.');

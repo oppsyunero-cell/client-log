@@ -119,3 +119,9 @@ Data you enter in the computer preview stays in that browser only.
 | `icons/` | App icons (made by `tools/make-icons.mjs`) |
 | `tests/` | Automated tests for the data and backup logic |
 | `serve.mjs` | Local preview server for your computer |
+
+## Rest alert when the app is closed
+
+The `worker/` folder is a small free Cloudflare service that sends a "Rest over" notification
+when you leave the app during a rest. It needs a one-time setup: see `worker/README.md`.
+Until then, Settings shows "Not set up yet" and everything else works as before.

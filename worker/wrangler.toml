@@ -1,0 +1,17 @@
+# Liftly rest-alert push service. Deploy from this folder:  npx wrangler deploy
+name = "liftly-push"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+ALLOWED_ORIGINS = "https://oppsyunero-cell.github.io,http://localhost:8080"
+VAPID_SUBJECT = "https://oppsyunero-cell.github.io/client-log/"
+
+[[durable_objects.bindings]]
+name = "REST"
+class_name = "RestPush"
+
+# SQLite-backed Durable Objects work on the Workers Free plan.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RestPush"]

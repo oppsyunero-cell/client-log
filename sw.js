@@ -9,7 +9,7 @@
 // Bump APP_BUILD in js/app.js to the same name (a test checks they match).
 // This only affects the app's code. Client data lives in IndexedDB and is never touched here.
 
-const CACHE = 'client-log-v14';
+const CACHE = 'client-log-v15';
 const APP_FILES = [
   './',
   './index.html',
@@ -22,6 +22,7 @@ const APP_FILES = [
   './js/workouts.js',
   './js/timer.js',
   './js/exercises.js',
+  './js/push-config.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -72,5 +73,28 @@ self.addEventListener('fetch', (event) => {
     return (await fresh) || new Response('You are offline and this page has not been saved yet.', {
       status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
     });
+  })());
+});
+
+// Rest alert from the push service (worker/): show it as a notification.
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = { body: event.data?.text() }; }
+  event.waitUntil(self.registration.showNotification(data.title || 'Rest over', {
+    body: data.body || 'Time for your next set',
+    tag: data.tag || 'rest',
+    renotify: true,
+    icon: './icons/icon-192.png',
+    badge: './icons/icon-192.png',
+  }));
+});
+
+// Tapping the notification opens Liftly (or brings it to the front).
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const c of all) { if ('focus' in c) return c.focus(); }
+    return self.clients.openWindow('./');
   })());
 });
