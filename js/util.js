@@ -34,6 +34,13 @@ export function parseDate(s) {
   return new Date(y, m - 1, d);
 }
 
+// "2026-12-07" + n days (local calendar days, safe across daylight-saving changes)
+export function addDays(s, n) {
+  const d = parseDate(s);
+  d.setDate(d.getDate() + n);
+  return todayStr(d);
+}
+
 // "Sat 6 Dec 2026"
 export function formatDate(s) {
   return parseDate(s).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });

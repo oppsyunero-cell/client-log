@@ -15,11 +15,15 @@
   --pink-dim: rgba(255, 61, 139, 0.18);
   --accent: var(--pink);
   --accent-dim: var(--pink-dim);
-  --green: #30d158;
-  --green-dim: rgba(48, 209, 88, 0.16);
-  --yellow: #ffd60a;
-  --orange: #ff9f0a;
-  --orange-dim: rgba(255, 159, 10, 0.16);
+  /* Pastels that go with the pink. To go back to the bright colours, swap these four back to
+     #30d158 (green), #ffd60a (yellow), #ff9f0a (orange). */
+  --green: #8ee6c4;   /* mint: reps, "better" */
+  --green-dim: rgba(142, 230, 196, 0.16);
+  --yellow: #ffd98a;  /* butter: volume, trophies */
+  --orange: #ffb38a;  /* peach: kg */
+  --orange-dim: rgba(255, 179, 138, 0.16);
+  --lavender: #c3a6ff;
+  --sky: #8fd3f4;
   --red: #ff453a;
   --red-dim: rgba(255, 69, 58, 0.16);
   --radius: 20px;
@@ -511,7 +515,7 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom)); }
 .xday { margin-top: 18px; }
 .xday-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 4px 8px; color: var(--muted);
   font-size: 20px; font-weight: 600; text-decoration: none; }
-.pr-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; background: #d4a72c; color: #000; font-size: 14px; font-weight: 600; }
+.pr-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; background: var(--yellow); color: #3d2e00; font-size: 14px; font-weight: 600; }
 .pr-badge .trophy { width: 15px; height: 15px; }
 .xlist { margin: 0 -16px; background: var(--card); border-top: 0.5px solid var(--line); border-bottom: 0.5px solid var(--line); }
 .xempty { margin: 0; padding: 14px 16px; color: var(--muted); font-size: 15px; }
@@ -523,7 +527,7 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom)); }
 .hset-when { display: flex; flex-direction: column; min-width: 0; }
 .hset-time { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
 .hset-rest { color: var(--muted); font-size: 12px; opacity: 0.8; }
-.trophy { width: 17px; height: 17px; color: #e3b341; flex: none; }
+.trophy { width: 17px; height: 17px; color: var(--yellow); flex: none; }
 .xlist .hset-reps, .xlist .hset-weight { font-size: 21px; font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1; }
 .xlist .hset-reps { min-width: 56px; text-align: right; }
 .xlist .hset-weight { min-width: 74px; }
@@ -569,3 +573,32 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom)); }
 .switch span { position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; transition: transform 0.2s; }
 .switch.on { background: var(--accent); }
 .switch.on span { transform: translateX(20px); }
+
+/* =========================================================
+   Today screen (v1.6): week strip, stats grid, set details
+   ========================================================= */
+.tabbar a { font-size: 11px; }
+.wk { display: grid; grid-template-columns: 20px repeat(7, 1fr) 20px; align-items: end; gap: 4px; margin: 10px -6px 18px; padding-bottom: 14px; border-bottom: 0.5px solid var(--line); }
+.wk-arrow { align-self: center; color: var(--muted); font-size: 24px; text-align: center; text-decoration: none; line-height: 1; padding-top: 18px; }
+.wk-arrow.off { opacity: 0.3; pointer-events: none; }
+.wk-day { display: flex; flex-direction: column; align-items: center; gap: 6px; text-decoration: none; color: var(--muted); }
+.wk-l { font-size: 13px; }
+.wk-n { width: 40px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 12px; font-size: 19px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.wk-day.trained .wk-n { background: var(--accent-dim); color: var(--accent); }
+.wk-day.today .wk-n { color: var(--text); }
+.wk-day.on .wk-n { background: var(--accent); color: #000; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+.wk-day.future { opacity: 0.45; }
+.tstats { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 12px; padding: 18px 20px; }
+.tstat { display: flex; flex-direction: column; gap: 4px; text-decoration: none; color: inherit; min-width: 0; }
+.tstat-l { font-size: 16px; color: var(--text); }
+.tstat-l span { color: var(--muted); }
+.tstat-v { display: inline-flex; align-items: center; gap: 6px; font-size: 30px; font-weight: 500; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.tstat-v small { font-size: 18px; font-weight: 400; }
+.tstat-v .trophy { width: 26px; height: 26px; }
+.c-pink { color: var(--pink); } .c-mint { color: var(--green); } .c-lav { color: var(--lavender); } .c-sky { color: var(--sky); }
+.c-butter { color: var(--yellow); } .c-peach { color: var(--orange); } .c-muted { color: var(--muted); }
+.tdetails { padding: 6px 20px; }
+.tdet { display: flex; flex-direction: column; padding: 10px 0; text-decoration: none; color: inherit; }
+.tdet + .tdet { border-top: 0.5px solid var(--line); }
+.tdet-name { font-size: 17px; font-weight: 600; }
+.tdet-line { color: var(--muted); font-size: 16px; font-variant-numeric: tabular-nums; }

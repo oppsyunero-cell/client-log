@@ -12,7 +12,7 @@ import { isDateStr, relativeDate } from '../js/util.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
-  unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords,
+  unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
 } from '../js/workouts.js';
 import { suggestExercises, EXERCISE_LIBRARY } from '../js/exercises.js';
 import { startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest, REST_DEFAULT, REST_CHOICES, REST_DEFAULT_CHOICES } from '../js/timer.js';
@@ -1006,6 +1006,29 @@ await test('Exercise suggestions: client first, then the built-in list; short fo
   assertEqual(names([], 'rdl')[0], 'Romanian Deadlift', '"rdl"');
   assert(!names([], 'lat', { exclude: ['Lat Pulldown'] }).includes('Lat Pulldown'), 'exercises already in the workout are left out');
   assertEqual(names(['Lat Pulldown'], 'lat pull').filter((n) => n === 'Lat Pulldown').length, 1, 'no duplicates between client and built-in list');
+});
+
+await test('Today summary: totals, session time, average rest, PRs and set details', () => {
+  const t0 = Date.parse('2026-12-07T15:00:00');
+  const at = (m) => t0 + m * 60000;
+  const S = (id, date, exercises) => ({ id, clientId: 'c', date, unit: 'kg', createdAt: t0, exercises });
+  const sessions = [
+    S('old', '2026-12-05', [{ name: 'Supine Press', sets: [{ reps: 6, weight: 38, at: at(-2880) }] }]),
+    S('a', '2026-12-07', [
+      { name: 'incline db press', sets: [{ reps: 6, weight: 36, at: at(0) }, { reps: 5, weight: 36, at: at(4) }] },
+      { name: 'Supine Press', sets: [{ reps: 6, weight: 40, at: at(10) }, { reps: 6, weight: 40, at: at(14) }] },
+    ]),
+  ];
+  const d = daySummary(sessions, '2026-12-07', 'kg', '2026-12-07');
+  assertEqual([d.sets, d.reps, d.exercises, d.volume], [4, 23, 2, 876], 'sets, reps, exercises, volume');
+  assertEqual(d.sessionMs, 14 * 60000, 'first set to last set');
+  assertEqual(d.avgRestMs, Math.round((14 * 60000) / 3), 'average gap between sets');
+  assertEqual(d.prs, 1, '40 kg beats the earlier 38 kg; the repeat at 40 is not a new record');
+  assertEqual(setsSummaryLines(d.details[0].sets, 'kg'), ['36 kg: 6, 5 rep'], 'same weight');
+  assertEqual(setsSummaryLines(d.details[1].sets, 'kg'), ['2 sets: 6 rep 40 kg'], 'same reps and weight');
+  assertEqual(setsSummaryLines([{ reps: 8, weight: 70 }, { reps: 7, weight: 75 }], 'kg'), ['8 rep 70 kg', '7 rep 75 kg'], 'mixed');
+  const empty = daySummary(sessions, '2026-12-06', 'kg', '2026-12-07');
+  assertEqual([empty.sets, empty.sessionMs, empty.avgRestMs], [0, null, null], 'a day with nothing');
 });
 
 await test('Backups keep set times; old backups without times still import', async () => {

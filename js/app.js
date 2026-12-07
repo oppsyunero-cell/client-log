@@ -17,7 +17,7 @@ import {
 } from './backup.js';
 import {
   esc, newId, todayStr, isDateStr, formatDate, formatDateShort, formatDateTime,
-  relativeDate,
+  relativeDate, addDays, parseDate,
 } from './util.js';
 import { UNITS, convert, fmtNum, fmtWeight, weightStep, parseNumberInput } from './units.js';
 import {
@@ -26,11 +26,11 @@ import {
 import {
   workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, addSetToToday,
-  unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords,
+  unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
 } from './workouts.js';
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -76,7 +76,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v13';
+const APP_BUILD = 'client-log-v14';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -334,7 +334,8 @@ async function render() {
       case 'exercises': tab = 'workouts'; view = await viewAllExercises(); break;
       case 'exercise': tab = 'workouts'; view = await viewExercise(parts[1] || ''); break;
       case 'sessions': tab = 'sessions'; view = await viewSessions(); break;
-      case 'day': tab = 'sessions'; view = await viewDay(parts[1] || todayStr()); break;
+      case 'day': tab = (parts[1] || todayStr()) === todayStr() ? 'today' : 'sessions'; view = await viewDay(parts[1] || todayStr()); break;
+      case 'today': tab = 'today'; view = await viewDay(todayStr()); break;
       case 'session':
       case 'workout': // old address for a logged session
         tab = 'sessions'; view = await viewLogger(parts[1] || 'new'); break;
@@ -356,6 +357,7 @@ async function render() {
   const { html, after, screen } = typeof view === 'string' ? { html: view } : view;
   main.innerHTML = html;
   document.body.classList.toggle('ex-screen', screen === 'ex-screen'); // exercise screen: no client bar or gear
+  document.body.classList.toggle('day-screen', screen === 'day-screen');
   document.querySelectorAll('[data-tab]').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (location.hash !== lastHash) { window.scrollTo(0, 0); prevHash = lastHash; }
   lastHash = location.hash;
@@ -669,6 +671,31 @@ async function viewSessions() {
 
 // ---------- One day: its exercises (today: also add an exercise or start a workout) ----------
 
+function fmtDuration(ms) {
+  if (ms == null) return '--';
+  const m = Math.round(ms / 60000);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+function fmtRestLong(ms) {
+  if (ms == null) return '--';
+  const sec = Math.round(ms / 1000);
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s`;
+}
+
+// Mon–Sun strip for the week containing `date`; days with sets are marked, the shown day is boxed.
+function dayWeekHtml(date, trainedDates, today) {
+  const monday = addDays(date, -((parseDate(date).getDay() + 6) % 7));
+  const days = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
+  const letters = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+  return `<nav class="wk" aria-label="Week">
+    <a class="wk-arrow" href="#/day/${addDays(monday, -7)}" aria-label="Previous week">‹</a>
+    ${days.map((x, i) => `<a class="wk-day${x === date ? ' on' : ''}${trainedDates.has(x) ? ' trained' : ''}${x === today ? ' today' : ''}${x > today ? ' future' : ''}"
+        href="#/day/${x}" aria-label="${esc(formatDate(x))}${trainedDates.has(x) ? ', trained' : ''}"${x === date ? ' aria-current="date"' : ''}>
+        <span class="wk-l">${letters[i]}</span><span class="wk-n">${Number(x.slice(8))}</span></a>`).join('')}
+    <a class="wk-arrow${addDays(monday, 7) > today ? ' off' : ''}" href="#/day/${addDays(monday, 7) > today ? today : addDays(monday, 7)}" aria-label="Next week">›</a>
+  </nav>`;
+}
+
 async function viewDay(date) {
   const c = selectedClient();
   if (!c) return noClientView();
@@ -677,21 +704,38 @@ async function viewDay(date) {
   const isToday = date === today;
   const [sessions, plans] = await Promise.all([db.getByClient('workouts', c.id), isToday ? clientPlans(c.id) : []]);
   const day = groupDays(sessions.filter((w) => w.date === date))[0];
-  const rows = day ? day.exercises.map((e) => {
-    const vol = e.sets.reduce((v, s) => v + (s.reps != null && s.weight != null ? s.reps * convert(s.weight, s.unit, state.unit) : 0), 0);
-    return `<a class="row" href="#/exercise/${encodeURIComponent(e.name)}">
-      <div class="row-main"><div class="row-title">${esc(e.name)}</div>
-        <div class="row-sub">${plural(e.sets.length, 'set')}</div></div>
-      <div class="row-side"><span class="volume">${esc(fmtVolume(vol))}</span></div>
-      <span class="chev" aria-hidden="true">›</span>
-    </a>`;
-  }).join('') : '';
+  const sum = daySummary(sessions, date, state.unit, today);
+  const trained = new Set(sessions.filter((w) => w.exercises.some((e) => e.sets.length)).map((w) => w.date));
+  const u = state.unit;
+  const stat = (label, value, cls, href) => `<${href ? `a href="${href}"` : 'div'} class="tstat">
+      <span class="tstat-l">${label}${href ? ' <span aria-hidden="true">›</span>' : ''}</span>
+      <span class="tstat-v ${cls}">${value}</span></${href ? 'a' : 'div'}>`;
+  const statsHtml = `<section class="card tstats" aria-label="Day summary">
+      ${stat('Sets', sum.sets, 'c-pink')}
+      ${stat('Repetitions', sum.reps, 'c-mint')}
+      ${stat('Exercises', sum.exercises, 'c-lav')}
+      ${stat('Volume', `${Math.round(sum.volume).toLocaleString('en-GB')} <small>${u}</small>`, 'c-sky')}
+      ${stat('Session time', fmtDuration(sum.sessionMs), 'c-butter')}
+      ${stat('Avg rest', fmtRestLong(sum.avgRestMs), 'c-peach')}
+      ${stat('Started', sum.startedAt ? esc(clockTime(sum.startedAt)) : '--', 'c-muted')}
+      ${stat('PRs', `${sum.prs ? TROPHY : ''}${sum.prs}`, 'c-butter')}
+    </section>`;
+  const detailsHtml = sum.details.length ? `<h2>Set details</h2>
+    <div class="card tdetails">${sum.details.map((d) => `<a class="tdet" href="#/exercise/${encodeURIComponent(d.name)}">
+        <span class="tdet-name">${esc(d.name)}</span>
+        ${setsSummaryLines(d.sets, u, (n) => fmtNum(n, 2)).map((l) => `<span class="tdet-line">${esc(l)}</span>`).join('')}
+      </a>`).join('')}</div>` : '';
   const notes = day ? day.sessions.filter((w) => w.note).map((w) => `<p class="pre small">${esc(w.note)}</p>`).join('') : '';
   const known = loggedExercises(sessions).map((x) => x.name);
-  const html = `<h1>${isToday ? 'Today' : esc(formatDate(date))}</h1>
-    <p class="subtitle">For ${esc(c.name)}${isToday ? ` · ${esc(formatDate(date))}` : ''}</p>
+  const html = `<header class="navbar">
+      <span class="nav-spacer"></span>
+      <div class="nav-title"><h1 class="nav-name">${isToday ? 'Today' : esc(formatDate(date))}</h1><div class="nav-sub">${esc(c.name)}${isToday ? ` · ${esc(formatDate(date))}` : ''}</div></div>
+      ${isToday ? '<span class="nav-spacer"></span>' : `<a class="nav-next" href="#/today">Today</a>`}
+    </header>
+    ${dayWeekHtml(date, trained, today)}
     ${await draftNotices(c.id)}
-    ${rows ? `<div class="list">${rows}</div>` : `<p class="muted">${isToday ? 'Nothing logged yet today.' : 'Nothing logged on this day.'}</p>`}
+    ${statsHtml}
+    ${detailsHtml || `<p class="muted center">${isToday ? 'Nothing logged yet today.' : 'Nothing logged on this day.'}</p>`}
     ${notes ? `<div class="card"><p class="small muted no-margin">Notes</p>${notes}</div>` : ''}
     ${isToday ? `
       ${plans.length ? `<h2>Start a workout</h2><div class="suggestions">${plans.map((p) => `<a class="suggest" href="#/plan/${encodeURIComponent(p.id)}/ex/0">${esc(p.name)}</a>`).join('')}</div>` : ''}
@@ -701,7 +745,7 @@ async function viewDay(date) {
     ${day ? `<p class="hint">To change the date or note, or fix many sets at once:
       ${day.sessions.map((w, i) => `<a href="#/session/${encodeURIComponent(w.id)}">Edit session${day.sessions.length > 1 ? ` ${i + 1}` : ''}</a>`).join(' · ')}</p>` : ''}
     <a class="btn ghost block" href="#/sessions">All sessions</a>`;
-  return { html, after: () => { dayKnown = known; } };
+  return { html, after: () => { dayKnown = known; }, screen: 'day-screen' };
 }
 
 let dayKnown = [];

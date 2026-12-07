@@ -409,3 +409,73 @@ export function exerciseRecords(sessions, name, unit, today = todayStr()) {
   });
   return { prSets, prDays, best, days: days.map(({ date, topWeight, volume }) => ({ date, topWeight, volume })) };
 }
+
+// ===================================================================
+// Today summary (one client, one day): the stats grid on the Today screen
+// ===================================================================
+
+// { sets, reps, exercises, volume, startedAt, sessionMs, avgRestMs, prs, details }
+//   sessionMs: first set → last set (null if fewer than 2 timed sets)
+//   avgRestMs: average gap between consecutive sets that day, any exercise (gaps over an hour left out)
+//   prs: sets that day that beat every earlier set of the same exercise (see exerciseRecords)
+//   details: [{ name, sets: [{ reps, weight }] }] in the order first done, weights in `unit`
+export function daySummary(sessions, date, unit, today = todayStr()) {
+  const day = sessions.filter((w) => w.date === date);
+  const order = [];
+  const byName = new Map();
+  const timed = [];
+  for (const w of day) {
+    w.exercises.forEach((e, ex) => {
+      const key = exerciseKey(e.name);
+      if (!key) return;
+      if (!byName.has(key)) { byName.set(key, { name: e.name.trim(), sets: [], first: Infinity }); order.push(key); }
+      const d = byName.get(key);
+      e.sets.forEach((s, idx) => {
+        if (s.reps == null && s.weight == null) return;
+        const weight = s.weight == null ? null : convert(s.weight, w.unit, unit);
+        d.sets.push({ reps: s.reps ?? null, weight, at: s.at ?? null, ref: `${w.id}:${ex}:${idx}` });
+        if (s.at != null) { timed.push(s.at); d.first = Math.min(d.first, s.at); }
+      });
+    });
+  }
+  const details = order.map((k) => byName.get(k)).filter((d) => d.sets.length)
+    .sort((a, b) => (a.first === b.first ? 0 : a.first - b.first));
+  let sets = 0; let reps = 0; let volume = 0; let prs = 0;
+  for (const d of details) {
+    const rec = exerciseRecords(sessions, d.name, unit, today);
+    for (const s of d.sets) {
+      sets += 1;
+      if (s.reps != null) reps += s.reps;
+      if (s.reps != null && s.weight != null) volume += s.reps * s.weight;
+      if (rec.prSets.has(s.ref)) prs += 1;
+    }
+    d.sets.sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  }
+  timed.sort((a, b) => a - b);
+  const gaps = [];
+  for (let i = 1; i < timed.length; i++) {
+    const g = timed[i] - timed[i - 1];
+    if (g > 0 && g <= MAX_REST_SHOWN) gaps.push(g);
+  }
+  return {
+    sets, reps, exercises: details.length, volume,
+    startedAt: timed.length ? timed[0] : null,
+    sessionMs: timed.length >= 2 ? timed[timed.length - 1] - timed[0] : null,
+    avgRestMs: gaps.length ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length) : null,
+    prs,
+    details: details.map((d) => ({ name: d.name, sets: d.sets.map(({ reps: r, weight }) => ({ reps: r, weight })) })),
+  };
+}
+
+// Short text for one exercise's sets, like "40 kg: 6, 5 rep" or "2 sets: 6 rep 40 kg".
+// Returns lines (mixed weights get one line per set).
+export function setsSummaryLines(sets, unit, fmt = (n) => String(n)) {
+  if (!sets.length) return [];
+  const w = (x) => (x == null ? '' : ` ${fmt(x)} ${unit}`);
+  const sameW = sets.every((s) => s.weight === sets[0].weight);
+  const sameR = sets.every((s) => s.reps === sets[0].reps);
+  const r = (x) => (x == null ? '—' : x);
+  if (sets.length > 1 && sameW && sameR) return [`${sets.length} sets: ${r(sets[0].reps)} rep${w(sets[0].weight)}`];
+  if (sets.length > 1 && sameW) return [`${sets[0].weight == null ? '' : `${fmt(sets[0].weight)} ${unit}: `}${sets.map((s) => r(s.reps)).join(', ')} rep`];
+  return sets.map((s) => `${r(s.reps)} rep${w(s.weight)}`);
+}
