@@ -28,8 +28,9 @@ import {
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, addSetToToday,
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords,
 } from './workouts.js';
+import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -75,7 +76,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v11';
+const APP_BUILD = 'client-log-v12';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -705,13 +706,12 @@ async function viewDay(date) {
 
 let dayKnown = [];
 function daySuggestionsHtml(known, query) {
-  const q = exerciseKey(query);
   const typed = query.trim().replace(/\s+/g, ' ');
-  const matches = known.filter((n) => !q || exerciseKey(n).includes(q)).slice(0, q ? 8 : 12);
+  const matches = suggestExercises(known, query);
   let html = '';
-  if (typed && !known.some((n) => exerciseKey(n) === q)) html += `<a class="suggest new" href="#/exercise/${encodeURIComponent(typed)}">+ ${esc(typed)}</a>`;
-  html += matches.map((n) => `<a class="suggest" href="#/exercise/${encodeURIComponent(n)}">${esc(n)}</a>`).join('');
-  return html ? `<div class="suggestions">${!q && matches.length ? '<p class="hint">Used before by this client:</p>' : ''}${html}</div>` : '';
+  if (typed && !matches.some((m) => normalizeName(m.name) === normalizeName(typed))) html += `<a class="suggest new" href="#/exercise/${encodeURIComponent(typed)}">+ ${esc(typed)}</a>`;
+  html += matches.map((m) => `<a class="suggest${m.mine ? '' : ' lib'}" href="#/exercise/${encodeURIComponent(m.name)}">${esc(m.name)}</a>`).join('');
+  return html ? `<div class="suggestions">${!typed && matches.length ? '<p class="hint">Used before by this client (type to search all exercises):</p>' : ''}${html}</div>` : '';
 }
 
 // ===================================================================
@@ -771,6 +771,7 @@ async function exerciseNames() {
       if (k && !seen.has(k)) seen.set(k, e.name.trim());
     }
   }
+  for (const n of EXERCISE_LIBRARY) { const k = n.toLowerCase(); if (!seen.has(k)) seen.set(k, n); } // built-in list
   return [...seen.values()].sort((a, b) => a.localeCompare(b));
 }
 
@@ -1405,19 +1406,18 @@ function planExercisesHtml(E) {
 // Suggestions: names this client has logged that match the search (and aren't in the
 // workout yet), plus "Add “…”" for a new name.
 function planSuggestionsHtml(E) {
-  const q = exerciseKey(E.query);
-  const inPlan = new Set(E.exercises.map(exerciseKey));
-  const matches = E.known.filter((n) => !inPlan.has(exerciseKey(n)) && (!q || exerciseKey(n).includes(q))).slice(0, q ? 8 : 12);
   const typed = E.query.trim().replace(/\s+/g, ' ');
-  const exact = typed && (inPlan.has(q) || E.known.some((n) => exerciseKey(n) === q));
+  const inPlan = new Set(E.exercises.map(normalizeName));
+  const matches = suggestExercises(E.known, E.query, { exclude: E.exercises });
+  const exact = typed && (inPlan.has(normalizeName(typed)) || matches.some((m) => normalizeName(m.name) === normalizeName(typed)));
   let html = '';
   if (typed && !exact) {
     html += `<button class="suggest new" data-action="plan-ex-add" data-name="${esc(typed)}">+ Add “${esc(typed)}”</button>`;
   }
-  html += matches.map((n) => `<button class="suggest" data-action="plan-ex-add" data-name="${esc(n)}">+ ${esc(n)}</button>`).join('');
-  if (typed && inPlan.has(q)) html += `<p class="muted small">“${esc(typed)}” is already in this workout.</p>`;
-  if (!html && !E.known.length) html = '<p class="muted small">Type an exercise name, then tap Add.</p>';
-  return html ? `<div class="suggestions">${!q && matches.length ? '<p class="hint">Used before by this client:</p>' : ''}${html}</div>` : '';
+  html += matches.map((m) => `<button class="suggest${m.mine ? '' : ' lib'}" data-action="plan-ex-add" data-name="${esc(m.name)}">+ ${esc(m.name)}</button>`).join('');
+  if (typed && inPlan.has(normalizeName(typed))) html += `<p class="muted small">“${esc(typed)}” is already in this workout.</p>`;
+  if (!html) html = '<p class="muted small">Start typing, e.g. “bench”, “lat pull” or “db curl”, to see suggestions.</p>';
+  return `<div class="suggestions">${!typed && matches.length ? '<p class="hint">Used before by this client (type to search all exercises):</p>' : ''}${html}</div>`;
 }
 
 function redrawPlanEdit() {

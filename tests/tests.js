@@ -14,6 +14,7 @@ import {
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
   unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords,
 } from '../js/workouts.js';
+import { suggestExercises, EXERCISE_LIBRARY } from '../js/exercises.js';
 import { startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest, REST_DEFAULT, REST_CHOICES, REST_DEFAULT_CHOICES } from '../js/timer.js';
 
 const TEST_DB = 'client-log-test';
@@ -993,6 +994,18 @@ await test('Records: heavier or bigger sets get a trophy, ties and the first set
   assertEqual(r.days.length, 3, 'chart has one point per past day');
   const lb = exerciseRecords([S('a', '2026-12-01', [{ reps: 5, weight: 100 }], 'lb'), S('b', '2026-12-02', [{ reps: 5, weight: 50 }])], 'Bench', 'kg', '2026-12-07');
   assertEqual([...lb.prSets], ['b:0:0'], 'weights in lb and kg are compared in the same unit (50 kg > 100 lb)');
+});
+
+await test('Exercise suggestions: client first, then the built-in list; short forms work', () => {
+  const names = (known, q, o) => suggestExercises(known, q, o).map((m) => m.name);
+  assert(EXERCISE_LIBRARY.length >= 150, 'a good-sized built-in list');
+  assertEqual(names(['Supine Press'], ''), ['Supine Press'], 'empty box: only this client\'s exercises');
+  assertEqual(names([], 'bench')[0], 'Barbell Bench Press', 'most common match first');
+  assertEqual(names(['incline db press'], 'incline db')[0], 'incline db press', 'client\'s own name first, short form typed as-is');
+  assert(names([], 'db curl').includes('Dumbbell Curl'), '"db" means dumbbell');
+  assertEqual(names([], 'rdl')[0], 'Romanian Deadlift', '"rdl"');
+  assert(!names([], 'lat', { exclude: ['Lat Pulldown'] }).includes('Lat Pulldown'), 'exercises already in the workout are left out');
+  assertEqual(names(['Lat Pulldown'], 'lat pull').filter((n) => n === 'Lat Pulldown').length, 1, 'no duplicates between client and built-in list');
 });
 
 await test('Backups keep set times; old backups without times still import', async () => {
