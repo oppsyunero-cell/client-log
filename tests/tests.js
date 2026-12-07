@@ -813,6 +813,7 @@ await test('Exercise screen data: sets in order with times, rest between sets, s
   assert(all[0].sessionId === 'old' && all[0].unit === 'lb', 'all days oldest first, with the unit');
   assert(restGaps(all)[1] === null, 'no rest across days');
   assertEqual(restGaps([{ date: 'd', set: { at: 0 } }, { date: 'd', set: { at: 2 * 3600000 } }, { date: 'd', set: {} }]), [null, null, null], 'over an hour, or no time saved: not shown');
+  assertEqual(restGaps([{ date: 'd', set: { at: 0 } }, { date: 'd', set: { at: 10 * 60000 } }, { date: 'd', set: { at: 10 * 60000 + 22 * 60000 + 35000 } }]), [null, 600000, null], 'a 10-minute rest shows; a 22:35 break does not');
   assert(previousSet(sessions, 'Squat', null, '2026-12-06').set.weight === 105, 'hint: newest set (not the future one)');
   assert(previousSet(sessions, 'Squat', { sessionId: 'b', ex: 0, idx: 0 }, '2026-12-06').set.weight === 100, 'editing a set: the one before it');
   assert(previousSet(sessions, 'Squat', { sessionId: 'old', ex: 0, idx: 0 }, '2026-12-06') === null, 'the very first set: nothing before');

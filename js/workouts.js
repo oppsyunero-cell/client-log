@@ -322,10 +322,10 @@ export function exerciseSets(sessions, name, date = null) {
   return out;
 }
 
-export const MAX_REST_SHOWN = 60 * 60 * 1000; // gaps over an hour aren't "rest"
+export const MAX_REST_SHOWN = 10 * 60 * 1000; // gaps over 10 minutes are a break, not "rest"
 
 // Rest before each set = time since the previous set of the same exercise that day.
-// Returns milliseconds, or null (first set, a set without a saved time, or a gap over an hour).
+// Returns milliseconds, or null (first set, a set without a saved time, or a gap over 10 minutes).
 export function restGaps(items) {
   return items.map((it, i) => {
     const prev = items[i - 1];
@@ -416,7 +416,7 @@ export function exerciseRecords(sessions, name, unit, today = todayStr()) {
 
 // { sets, reps, exercises, volume, startedAt, sessionMs, avgRestMs, prs, details }
 //   sessionMs: first set → last set (null if fewer than 2 timed sets)
-//   avgRestMs: average gap between consecutive sets that day, any exercise (gaps over an hour left out)
+//   avgRestMs: average gap between consecutive sets that day, any exercise (gaps over 10 minutes left out)
 //   prs: sets that day that beat every earlier set of the same exercise (see exerciseRecords)
 //   details: [{ name, sets: [{ reps, weight }] }] in the order first done, weights in `unit`
 export function daySummary(sessions, date, unit, today = todayStr()) {

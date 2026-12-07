@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.7.4';
+const APP_VERSION = '1.7.5';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -77,7 +77,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v19';
+const APP_BUILD = 'client-log-v20';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -715,13 +715,13 @@ async function viewDay(date) {
       <span class="tstat-v ${cls}">${value}</span></${href ? 'a' : 'div'}>`;
   const statsHtml = `<section class="card tstats" aria-label="Day summary">
       ${stat('Sets', sum.sets, 'c-pink')}
-      ${stat('Repetitions', sum.reps, 'c-mint')}
-      ${stat('Exercises', sum.exercises, 'c-lav')}
-      ${stat('Volume', `${Math.round(sum.volume).toLocaleString('en-GB')} <small>${u}</small>`, 'c-sky')}
-      ${stat('Session time', fmtDuration(sum.sessionMs), 'c-butter')}
-      ${stat('Avg rest', fmtRestLong(sum.avgRestMs), 'c-peach')}
+      ${stat('Repetitions', sum.reps, '')}
+      ${stat('Exercises', sum.exercises, '')}
+      ${stat('Volume', `${Math.round(sum.volume).toLocaleString('en-GB')} <small>${u}</small>`, '')}
+      ${stat('Session time', fmtDuration(sum.sessionMs), '')}
+      ${stat('Avg rest', fmtRestLong(sum.avgRestMs), '')}
       ${stat('Started', sum.startedAt ? esc(clockTime(sum.startedAt)) : '--', 'c-muted')}
-      ${stat('PRs', `${sum.prs ? TROPHY : ''}${sum.prs}`, 'c-butter')}
+      ${stat('PRs', `${sum.prs ? TROPHY : ''}${sum.prs}`, 'c-pink')}
     </section>`;
   const detailsHtml = sum.details.length ? `<h2>Set details</h2>
     <div class="card tdetails">${sum.details.map((d) => `<a class="tdet" href="#/exercise/${encodeURIComponent(d.name)}">
