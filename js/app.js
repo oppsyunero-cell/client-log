@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.8.2';
+const APP_VERSION = '1.8.3';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 
 const main = document.getElementById('main');
@@ -78,7 +78,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v24';
+const APP_BUILD = 'client-log-v25';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -540,12 +540,12 @@ async function viewClients() {
   const [workouts, bodyweights] = await Promise.all([db.getAll('workouts'), db.getAll('bodyweights')]);
   clientSummaries = { lastWorkout: latestByClient(workouts), lastBody: latestByClient(bodyweights) };
   if (!state.clients.length) {
-    return backupLine() + storageWarnings() + `<div class="empty"><h1>Welcome</h1>
+    return storageWarnings() + `<div class="empty"><h1>Welcome</h1>
       <p>No clients yet. Add your first client to start logging their sessions and body weight.</p>
       <a class="btn primary" href="#/client/new">+ Add your first client</a></div>`;
   }
   let html = `<div class="page-head"><h1>Clients</h1><a class="btn primary small" href="#/client/new">+ New</a></div>`;
-  html += backupLine() + storageWarnings();
+  html += storageWarnings(); // the backup bar lives in Settings (the backup reminder pop-up still comes when due)
   html += `<input type="search" class="search" id="client-search" placeholder="Search by name or goal" value="${esc(state.search)}" autocomplete="off" aria-label="Search clients">
     <div id="client-list">${clientListHtml()}</div>`;
   return html;
@@ -2804,10 +2804,10 @@ function watchViewport() {
     raf = 0;
     let fix = 0;
     if (!typing()) { // while typing, the keyboard really does cover the bottom: leave it
-      // 1) Visible area reaches further down than the layout (visualViewport is right, layout is short).
-      if (vv) fix = Math.max(fix, Math.round(vv.height + vv.offsetTop - window.innerHeight));
-      // 2) Both are short. A home-screen app always fills the whole screen (portrait only),
-      //    so the real bottom is the screen height.
+      // (A "visible area" based correction was removed in 1.8.3: it includes iPhone's scroll offset
+      //  and pushed the bar below the screen edge.)
+      // The layout is short. A home-screen app always fills the whole screen (portrait only),
+      // so the real bottom is the screen height: move the bar down by the gap, never further.
       //    The gap can be anything from ~300 pt to over half the screen (seen: ~490 pt), so no
       //    upper limit; only skip a status-bar-sized one (~50 pt).
       if (standalone() && window.screen?.height > window.screen?.width) {
@@ -2818,7 +2818,7 @@ function watchViewport() {
     fix = fix > 2 ? fix : 0;
     root.style.setProperty('--vv-fix', `${fix}px`);
     // Small readout in Settings, so a screenshot shows what the phone reported.
-    viewportInfo = `${Math.round(window.screen?.height || 0)} · ${Math.round(window.innerHeight)} · ${vv ? Math.round(vv.height) : '-'} · ${fix}`;
+    viewportInfo = `${Math.round(window.screen?.height || 0)} · ${Math.round(window.innerHeight)} · ${vv ? `${Math.round(vv.height)}+${Math.round(vv.offsetTop)}` : '-'} · ${fix}`;
     const out = document.getElementById('vv-info');
     if (out) out.textContent = viewportInfo;
   };
