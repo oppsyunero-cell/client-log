@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.8.2';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 
 const main = document.getElementById('main');
@@ -78,7 +78,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v23';
+const APP_BUILD = 'client-log-v24';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -577,14 +577,17 @@ function clientRow(c) {
     c.goal ? esc(c.goal) : '',
     b ? `Body weight: ${esc(fmtWeight(b.weight, b.unit, state.unit))}` : '',
   ].filter(Boolean).join(' · ') || 'No body weight yet';
-  return `<a class="row" href="#/client/${encodeURIComponent(c.id)}"${selected ? ' aria-current="true"' : ''}>
+  // Swipe left: red Delete (asks before deleting). See "Swipe on set rows".
+  return `<div class="swipe client-swipe" data-swipe="left" data-id="${esc(c.id)}">
+    <button class="swipe-act swipe-delete" data-action="client-swipe-delete" data-id="${esc(c.id)}" tabindex="-1">Delete</button>
+    <a class="row swipe-front" href="#/client/${encodeURIComponent(c.id)}"${selected ? ' aria-current="true"' : ''}>
     <div class="row-main">
       <div class="row-title">${selected ? '<span class="dot" title="Selected"></span>' : ''}${esc(c.name)}${c.archived ? '<span class="badge grey">Archived</span>' : ''}</div>
       <div class="row-sub">${sub}</div>
     </div>
     <div class="row-side"><span class="date">${w ? esc(relativeDate(w.date)) : 'No sessions'}</span></div>
     <span class="chev" aria-hidden="true">›</span>
-  </a>`;
+  </a></div>`;
 }
 
 // ===================================================================
@@ -1471,7 +1474,64 @@ async function viewPlan(id) {
          <div class="list">${rows}</div>`
       : `<p class="muted">This workout has no exercises yet.</p>
          <a class="btn primary block" href="#/plan/${encodeURIComponent(plan.id)}/edit">Add exercises</a>`}
+    ${plan.exercises.length ? `<button class="btn secondary block" data-action="plan-copy" data-id="${esc(plan.id)}">Copy to another client</button>` : ''}
     <a class="btn ghost block" href="#/workouts">All workouts</a>`;
+}
+
+// ---------- Copy a workout to other clients ----------
+// Copies only the workout's name and its list of exercise names: never anyone's sets, reps or weights.
+
+async function openCopyPlan(planId) {
+  const plan = await db.get('plans', planId);
+  if (!plan) { toast('That workout no longer exists'); return; }
+  const others = state.clients.filter((c) => c.id !== plan.clientId && !c.archived).sort((a, b) => a.name.localeCompare(b.name));
+  if (!others.length) {
+    await alertDialog('No other clients', '<p>Add another client first, then copy this workout to them.</p>');
+    return;
+  }
+  closeOverlay();
+  overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
+    <form class="sheet copy-sheet" role="dialog" aria-modal="true" aria-label="Copy workout" data-form="copy-plan" data-id="${esc(plan.id)}" novalidate>
+      <div class="row-between"><h2 class="no-margin">Copy “${esc(plan.name)}”</h2>
+        <button type="button" class="btn ghost small" data-action="close-overlay">Cancel</button></div>
+      <p class="hint">Copies the name and the ${plural(plan.exercises.length, 'exercise')} only: no sets, reps or weights. Pick one or more clients.</p>
+      <div class="list check-list">${others.map((c) => `<label class="row check-row">
+        <input type="checkbox" name="to" value="${esc(c.id)}">
+        <span class="row-main"><span class="row-title">${esc(c.name)}</span></span></label>`).join('')}</div>
+      <div class="field-error" id="copy-error" aria-live="polite"></div>
+      <button type="submit" class="btn primary block">Copy</button>
+    </form>`;
+  document.body.classList.add('no-scroll');
+}
+
+// A name not yet used by this client's workouts: "Push", else "Push (2)", "Push (3)"…
+function freePlanName(name, plans) {
+  const taken = new Set(plans.map((p) => exerciseKey(p.name)));
+  if (!taken.has(exerciseKey(name))) return name;
+  for (let n = 2; ; n++) if (!taken.has(exerciseKey(`${name} (${n})`))) return `${name} (${n})`;
+}
+
+async function copyPlan(form) {
+  const plan = await db.get('plans', form.dataset.id);
+  if (!plan) { closeOverlay(); toast('That workout no longer exists'); return; }
+  const ids = [...form.querySelectorAll('input[name="to"]:checked')].map((i) => i.value)
+    .filter((id) => state.clients.some((c) => c.id === id) && id !== plan.clientId);
+  if (!ids.length) { form.querySelector('#copy-error').textContent = 'Pick at least one client'; return; }
+  const now = Date.now();
+  const renamed = [];
+  for (const id of ids) {
+    const plans = await clientPlans(id);
+    const name = freePlanName(plan.name, plans);
+    if (name !== plan.name) renamed.push(`${clientName(id)}: “${name}”`);
+    await db.put('plans', {
+      id: newId(), clientId: id, name, exercises: [...plan.exercises],
+      order: plans.reduce((m, p) => Math.max(m, (p.order ?? 0) + 1), 0), createdAt: now, updatedAt: now,
+    });
+  }
+  closeOverlay();
+  const names = ids.map(clientName);
+  toast(`Copied to ${ids.length === 1 ? names[0] : plural(ids.length, 'client')}${renamed.length ? ` · named ${renamed.join(', ')} (name taken)` : ''}`);
+  await afterChange(`Workout copied: ${plan.name} → ${names.join(', ')}`);
 }
 
 // ---------- Create / edit a workout ----------
@@ -2041,9 +2101,10 @@ async function deleteSet(form) {
   await afterChange(`Sets logged: ${c.name} · ${formatDateShort(w.date)}`, c.id, `sets:${c.id}:${w.date}`);
 }
 
-// ---------- Swipe on set rows ----------
+// ---------- Swipe on set rows (and client rows) ----------
 //
-// Swipe left → red Delete; swipe right → green Repeat. A short swipe snaps the row open (tap the
+// Set rows: swipe left → red Delete; swipe right → Repeat. Client rows (data-swipe="left"):
+// swipe left only → red Delete, which always asks first. A short swipe snaps the row open (tap the
 // coloured button); a long swipe (past FULL_SWIPE of the row) does it straight away.
 // A swipe only starts after a clearly sideways move, so scrolling up and down never triggers it.
 
@@ -2058,7 +2119,7 @@ function rowOffset(row) { return Number(row.dataset.offset || 0); }
 
 function setRowOffset(row, px) {
   row.dataset.offset = String(px);
-  row.querySelector('.hset').style.transform = px ? `translateX(${px}px)` : '';
+  row.querySelector('.hset, .swipe-front').style.transform = px ? `translateX(${px}px)` : '';
   row.classList.toggle('show-repeat', px > 0);
   row.classList.toggle('show-delete', px < 0);
   row.classList.toggle('armed', Math.abs(px) > row.offsetWidth * FULL_SWIPE);
@@ -2071,7 +2132,7 @@ function closeOpenRow() {
 
 function onSwipeDown(e) {
   const row = e.target.closest('.swipe');
-  if (!row || !e.target.closest('.hset') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (!row || !e.target.closest('.hset, .swipe-front') || (e.pointerType === 'mouse' && e.button !== 0)) return;
   if (openRow && openRow !== row) closeOpenRow();
   swipe = { row, id: e.pointerId, x: e.clientX, y: e.clientY, base: rowOffset(row), dx: 0, active: false };
 }
@@ -2090,7 +2151,8 @@ function onSwipeMove(e) {
   e.preventDefault();
   swipe.dx = dx;
   const w = swipe.row.offsetWidth;
-  setRowOffset(swipe.row, Math.max(-w, Math.min(w, swipe.base + dx)));
+  const max = swipe.row.dataset.swipe === 'left' ? 0 : w; // client rows: left only
+  setRowOffset(swipe.row, Math.max(-w, Math.min(max, swipe.base + dx)));
 }
 
 function onSwipeUp(e) {
@@ -2122,7 +2184,8 @@ async function runSwipeAction(action, row) {
   if (busy) { setRowOffset(row, 0); return; }
   busy = true;
   try {
-    await (action === 'swipe-delete' ? swipeDelete(row) : swipeRepeat(row));
+    if (row.classList.contains('client-swipe')) await deleteClient(row.dataset.id); // asks first
+    else await (action === 'swipe-delete' ? swipeDelete(row) : swipeRepeat(row));
   } catch (err) {
     console.error(err);
     await alertDialog('Something went wrong', `<p>${esc(err.message)}</p>`);
@@ -3096,6 +3159,13 @@ const actions = {
   'delete-set': (el) => deleteSet(el.closest('form')),
   // Buttons revealed by swiping a set row, and Undo in the toast
   'swipe-delete': (el) => { openRow = null; return swipeDelete(el.closest('.swipe')); },
+  'client-swipe-delete': async (el) => {
+    const row = el.closest('.swipe');
+    openRow = null;
+    await deleteClient(el.dataset.id); // asks first
+    if (row?.isConnected) setRowOffset(row, 0); // kept: close the row again
+  },
+  'plan-copy': (el) => openCopyPlan(el.dataset.id),
   'swipe-repeat': (el) => { openRow = null; return swipeRepeat(el.closest('.swipe')); },
   'reload-app': async () => {
     // Nothing typed may be lost by reloading:
@@ -3122,12 +3192,12 @@ const actions = {
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
 const SLOW_ACTIONS = new Set(['end-session', 'save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
-  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
+  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'client-swipe-delete', 'plan-copy', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
 
 async function onClick(e) {
   // The click that ends a swipe is not a tap. A tap on an open row's set closes the row.
   if (openRow && !openRow.isConnected) openRow = null; // the screen was redrawn
-  if (e.target.closest('.swipe .hset')) {
+  if (e.target.closest('.swipe .hset, .swipe .swipe-front')) {
     if (Date.now() < swipeClickBlock) { e.preventDefault(); return; }
     if (openRow) { e.preventDefault(); closeOpenRow(); return; }
   } else if (openRow && !e.target.closest('.swipe-act')) {
@@ -3214,6 +3284,7 @@ async function onSubmit(e) {
     if (form.dataset.form === 'client') await saveClient(form);
     else if (form.dataset.form === 'bodyweight') await saveBodyWeight(form);
     else if (form.dataset.form === 'set-sheet') await saveSetSheet(form);
+    else if (form.dataset.form === 'copy-plan') await copyPlan(form);
   } catch (err) {
     console.error(err);
     await alertDialog('Couldn’t save', `<p>${esc(err.message)}</p>`);

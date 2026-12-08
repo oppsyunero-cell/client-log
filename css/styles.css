@@ -620,3 +620,17 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom) - var(-
   letter-spacing: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .xlist .hset-note { grid-column: 2 / -2; margin-top: -4px; }
 .note-field input { font-size: 16px; }
+
+/* Client rows slide left to show Delete */
+.list .swipe { margin: 0; }
+.swipe .swipe-front {
+  position: relative; z-index: 1; background: var(--card); touch-action: pan-y; -webkit-touch-callout: none;
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.swipe.dragging .swipe-front { transition: none; }
+
+/* Copy a workout: pick clients */
+.check-list { max-height: 50vh; overflow: auto; }
+.check-row { cursor: pointer; min-height: 56px; }
+.check-row + .check-row { border-top: 0.5px solid var(--line); }
+.check-row input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--pink); }
