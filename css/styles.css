@@ -634,3 +634,8 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom) - var(-
 .check-row { cursor: pointer; min-height: 56px; }
 .check-row + .check-row { border-top: 0.5px solid var(--line); }
 .check-row input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--pink); }
+
+/* Very long names without spaces wrap instead of widening the page */
+h1, h2, h3, p, .subtitle, .row-title, .field-error, .notice { overflow-wrap: anywhere; }
+.page-head > * { min-width: 0; }
+.page-head > .btn, .page-head > a.btn { flex: none; }

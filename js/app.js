@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.8.3';
+const APP_VERSION = '1.8.4';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 
 const main = document.getElementById('main');
@@ -78,7 +78,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v25';
+const APP_BUILD = 'client-log-v26';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -420,7 +420,7 @@ async function render() {
         tab = 'progress'; view = await viewProgress(parts[1] || 'body'); break;
       case 'bodyweight': tab = 'progress'; view = await viewBodyWeightForm(parts[1] || 'new'); break;
       case 'settings': tab = 'settings'; view = await viewSettings(); break;
-      default: tab = 'clients'; view = await viewClients();
+      default: history.replaceState(null, '', '#/clients'); tab = 'clients'; view = await viewClients();
     }
   } catch (err) {
     console.error(err);
@@ -462,6 +462,17 @@ function noClientView() {
 const sortRecent = (list) => list.sort((a, b) => (a.date === b.date ? (b.createdAt || 0) - (a.createdAt || 0) : (a.date < b.date ? 1 : -1)));
 
 function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
+function entries(n) { return `${n} body-weight ${n === 1 ? 'entry' : 'entries'}`; }
+
+// A message under a form box (and red outline); null clears it.
+function fieldError(input, message) {
+  if (!input) return;
+  const label = input.closest('.field') || input.parentElement;
+  let el = label.querySelector(':scope > .field-error');
+  if (!el && message) { el = document.createElement('div'); el.className = 'field-error'; el.setAttribute('aria-live', 'polite'); label.appendChild(el); }
+  if (el) el.textContent = message || '';
+  if (message) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid');
+}
 
 // "4,250 kg" (whole number, in the preferred unit), or a dash when there's no weight.
 function fmtVolume(v) {
@@ -623,12 +634,12 @@ function viewClientForm(id) {
 async function viewClientProfile(id) {
   const c = state.clients.find((x) => x.id === id);
   if (!c) return notFound('client');
-  if (state.selectedId !== id) await selectClient(id);
+  if (state.selectedId !== id && !c.archived) await selectClient(id); // an archived client is only looked at, not made current
   const [workouts, bodyweights] = await Promise.all([db.getByClient('workouts', id), db.getByClient('bodyweights', id)]);
   sortRecent(workouts);
   sortRecent(bodyweights);
   const contact = [
-    c.phone ? `<a href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">${esc(c.phone)}</a>` : '',
+    c.phone ? (/\d/.test(c.phone) ? `<a href="tel:${esc(c.phone.replace(/[^\d+]/g, ''))}">${esc(c.phone)}</a>` : esc(c.phone)) : '',
     c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : '',
   ].filter(Boolean).join(' · ');
   return `<div class="page-head"><h1>${esc(c.name)}</h1>
@@ -653,7 +664,15 @@ async function viewClientProfile(id) {
 async function saveClient(form) {
   const fd = new FormData(form);
   const name = String(fd.get('name') || '').trim();
-  if (!name) { toast('Please enter a name'); form.elements.name.focus(); return; }
+  const email = String(fd.get('email') || '').trim();
+  const phone = String(fd.get('phone') || '').trim();
+  const problems = [
+    !name && ['name', 'Please enter a name'],
+    email && !/^[^\s@]+@[^\s@]+\.[^\s@.]{2,}$/.test(email) && ['email', 'Check the email, e.g. name@gmail.com'],
+    phone && !/\d/.test(phone) && ['phone', 'A phone number needs digits'],
+  ].filter(Boolean);
+  for (const f of ['name', 'email', 'phone']) fieldError(form.elements[f], problems.find((p) => p[0] === f)?.[1]);
+  if (problems.length) { form.elements[problems[0][0]].focus(); return; }
   const id = form.dataset.id;
   const now = Date.now();
   const existing = id ? state.clients.find((x) => x.id === id) : null;
@@ -674,6 +693,7 @@ async function toggleArchive(id) {
   if (!c) return;
   await db.put('clients', { ...c, archived: !c.archived, updatedAt: Date.now() });
   state.clients = await db.getAll('clients');
+  if (!c.archived && state.selectedId === id) await selectClient(null); // archived: no longer the current client
   toast(c.archived ? `${c.name} unarchived` : `${c.name} archived`);
   await go(`#/client/${encodeURIComponent(id)}`);
   await afterChange(`${c.archived ? 'Client unarchived' : 'Client archived'}: ${c.name}`, c.id);
@@ -684,7 +704,7 @@ async function deleteClient(id) {
   if (!c) return;
   const [w, b, p] = await Promise.all([db.getByClient('workouts', id), db.getByClient('bodyweights', id), db.getByClient('plans', id)]);
   const ok = await confirmDialog(`Delete ${c.name}?`,
-    `<p>This permanently deletes <strong>${esc(c.name)}</strong>, ${plural(w.length, 'session')}, ${plural(p.length, 'workout')} and ${plural(b.length, 'body-weight entry').replace('entrys', 'entries')}.</p>
+    `<p>This permanently deletes <strong>${esc(c.name)}</strong>, ${plural(w.length, 'session')}, ${plural(p.length, 'workout')} and ${entries(b.length)}.</p>
      <p><strong>This can’t be undone.</strong> For privacy, the client is also removed from the app’s automatic snapshots.
      If you might need these records, archive the client instead, or back up first.</p>`,
     'Delete permanently', true);
@@ -769,7 +789,8 @@ function dayWeekHtml(date, trainedDates, today) {
     ${days.map((x, i) => `<a class="wk-day${x === date ? ' on' : ''}${trainedDates.has(x) ? ' trained' : ''}${x === today ? ' today' : ''}${x > today ? ' future' : ''}"
         href="#/day/${x}" aria-label="${esc(formatDate(x))}${trainedDates.has(x) ? ', trained' : ''}"${x === date ? ' aria-current="date"' : ''}>
         <span class="wk-l">${letters[i]}</span><span class="wk-n">${Number(x.slice(8))}</span></a>`).join('')}
-    <a class="wk-arrow${addDays(monday, 7) > today ? ' off' : ''}" href="#/day/${addDays(monday, 7) > today ? today : addDays(monday, 7)}" aria-label="Next week">›</a>
+    ${addDays(monday, 7) > today ? '<span class="wk-arrow off" aria-hidden="true">›</span>'
+      : `<a class="wk-arrow" href="#/day/${addDays(monday, 7)}" aria-label="Next week">›</a>`}
   </nav>`;
 }
 
@@ -876,7 +897,7 @@ async function viewLogger(workoutId) {
     ${repeated?.repeatedFrom ? `<div class="notice">Copied from the session on <strong>${esc(formatDate(repeated.repeatedFrom))}</strong>. Change any numbers, then save.</div>` : ''}
     ${repeated?.fromPlan ? `<div class="notice">Started from the workout <strong>${esc(repeated.fromPlan)}</strong>. Last time’s numbers are shown in grey: type new ones, or tap “Same as last time”. Empty boxes aren’t saved.</div>` : ''}
     ${draft ? '<div class="notice">Your unsaved changes were restored. <button class="link-btn" data-action="discard-draft">Discard them</button></div>' : ''}
-    <label class="field"><span>Date</span><input type="date" data-field="date" value="${esc(data.date)}"></label>
+    <label class="field"><span>Date</span><input type="date" data-field="date" value="${esc(data.date)}" max="${todayStr()}"></label>
     <div id="exercises">${exercisesHtml(data)}</div>
     <button class="btn secondary block" data-action="add-exercise">+ Add exercise</button>
     <label class="field"><span>Session note <span class="hint">optional</span></span>
@@ -1033,7 +1054,7 @@ function stepValue(el) {
   if (!set) return;
   const step = k === 'reps' ? 1 : weightStep(logger.data.unit);
   const start = set[k] ?? set.hint?.[k] ?? 0; // an empty box with a grey hint steps from the hint
-  const next = Math.max(0, Math.round((start + Number(el.dataset.d) * step) * 100) / 100);
+  const next = Math.max(k === 'reps' ? 1 : 0, Math.round((start + Number(el.dataset.d) * step) * 100) / 100);
   set[k] = next;
   setRaw(set, k, null);
   const input = main.querySelector(`input[data-field="${k}"][data-ex="${i}"][data-set="${j}"]`);
@@ -1091,6 +1112,7 @@ async function saveWorkout() {
   const L = logger;
   const d = L.data;
   if (!isDateStr(d.date)) { toast('Please choose a date'); return; }
+  if (d.date > todayStr()) { toast('That date is in the future'); main.querySelector('[data-field="date"]')?.focus(); return; }
   if (d.exercises.some((e) => e.sets.some((s) => s._raw))) {
     toast('Fix the highlighted boxes first');
     const bad = main.querySelector('input[aria-invalid="true"]');
@@ -1233,7 +1255,7 @@ async function viewBodyWeightForm(id) {
   return `<h1>${entry ? 'Edit body weight' : 'Add body weight'}</h1>
     <p class="subtitle">For ${esc(client.name)}</p>
     <form data-form="bodyweight" data-id="${entry ? esc(entry.id) : ''}" data-client="${esc(client.id)}" novalidate>
-      <label class="field"><span>Date</span><input type="date" name="date" value="${esc(entry?.date || todayStr())}"></label>
+      <label class="field"><span>Date</span><input type="date" name="date" value="${esc(entry?.date || todayStr())}" max="${todayStr()}"></label>
       <div class="field">
         <label for="bw-weight">Body weight</label>
         <div class="weight-row">
@@ -1274,6 +1296,8 @@ async function saveBodyWeight(form) {
   const date = String(fd.get('date') || '');
   const unit = String(fd.get('unit'));
   if (!isDateStr(date)) { toast('Please choose a date'); return; }
+  if (date > todayStr()) { fieldError(form.elements.date, 'That date is in the future'); form.elements.date.focus(); return; }
+  fieldError(form.elements.date, null);
   const weightInput = form.elements.weight;
   const problem = bodyWeightError(weightInput.value, true);
   showBodyWeightError(weightInput, problem);
@@ -1640,7 +1664,9 @@ function planRemoveExercise(i) {
 async function savePlan() {
   const E = planEdit;
   const name = E.name.trim().replace(/\s+/g, ' ');
-  if (!name) { toast('Give the workout a name'); document.getElementById('plan-name')?.focus(); return; }
+  const nameEl = document.getElementById('plan-name');
+  if (!name) { toast('Give the workout a name'); fieldError(nameEl, 'Give the workout a name'); nameEl?.focus(); return; }
+  fieldError(nameEl, null);
   const others = (await clientPlans(E.clientId)).filter((p) => p.id !== E.existing?.id);
   if (others.some((p) => exerciseKey(p.name) === exerciseKey(name))) { toast(`There is already a workout called “${name}”`); return; }
   const now = Date.now();
@@ -2263,7 +2289,7 @@ function snapshotRow(sn) {
   return `<button class="row row-button" data-action="restore-snapshot" data-id="${esc(sn.id)}">
     <div class="row-main">
       <div class="row-title">${esc(sn.reason || 'Snapshot')}</div>
-      <div class="row-sub">${plural(sn.counts.clients, 'client')} · ${plural(sn.counts.workouts, 'session')} · ${plural(sn.counts.plans, 'workout')} · ${sn.counts.bodyweights} body-weight entries</div>
+      <div class="row-sub">${plural(sn.counts.clients, 'client')} · ${plural(sn.counts.workouts, 'session')} · ${plural(sn.counts.plans, 'workout')} · ${entries(sn.counts.bodyweights)}</div>
     </div>
     <div class="row-side"><span class="date">${esc(shortTime(sn.createdAt))}</span></div>
   </button>`;
@@ -2413,8 +2439,8 @@ async function restoreSnapshot(id) {
   if (!sn) { toast('That snapshot no longer exists'); return; }
   const [cc, wc, bc, pc] = await Promise.all([db.count('clients'), db.count('workouts'), db.count('bodyweights'), db.count('plans')]);
   const ok = await confirmDialog('Restore this snapshot?',
-    `<p>Snapshot from <strong>${esc(formatDateTime(sn.createdAt))}</strong> (${esc(sn.reason || '')}): ${plural(sn.counts.clients, 'client')}, ${plural(sn.counts.workouts, 'session')}, ${plural(sn.counts.plans, 'workout')}, ${sn.counts.bodyweights} body-weight entries.</p>
-     <p>This will <strong>replace everything</strong> currently in the app (${plural(cc, 'client')}, ${plural(wc, 'session')}, ${plural(pc, 'workout')}, ${bc} body-weight entries).</p>
+    `<p>Snapshot from <strong>${esc(formatDateTime(sn.createdAt))}</strong> (${esc(sn.reason || '')}): ${plural(sn.counts.clients, 'client')}, ${plural(sn.counts.workouts, 'session')}, ${plural(sn.counts.plans, 'workout')}, ${entries(sn.counts.bodyweights)}.</p>
+     <p>This will <strong>replace everything</strong> currently in the app (${plural(cc, 'client')}, ${plural(wc, 'session')}, ${plural(pc, 'workout')}, ${entries(bc)}).</p>
      <p>Your current data is saved first. If you change your mind, use <strong>Undo last restore</strong>.</p>`,
     'Replace and restore', true);
   if (!ok) return;
@@ -2451,8 +2477,8 @@ async function importBackup(input) {
   const [cc, wc, bc, pc] = await Promise.all([db.count('clients'), db.count('workouts'), db.count('bodyweights'), db.count('plans')]);
   const when = v.exportedAt ? formatDateTime(v.exportedAt) : 'an unknown date';
   const ok = await confirmDialog('Restore this backup?',
-    `<p>Backup from <strong>${esc(when)}</strong>: ${plural(v.counts.clients, 'client')}, ${plural(v.counts.workouts, 'session')}, ${plural(v.counts.plans, 'workout')}, ${v.counts.bodyweights} body-weight entries.</p>
-     <p>This will <strong>replace everything</strong> currently on this phone (${plural(cc, 'client')}, ${plural(wc, 'session')}, ${plural(pc, 'workout')}, ${bc} body-weight entries).</p>
+    `<p>Backup from <strong>${esc(when)}</strong>: ${plural(v.counts.clients, 'client')}, ${plural(v.counts.workouts, 'session')}, ${plural(v.counts.plans, 'workout')}, ${entries(v.counts.bodyweights)}.</p>
+     <p>This will <strong>replace everything</strong> currently on this phone (${plural(cc, 'client')}, ${plural(wc, 'session')}, ${plural(pc, 'workout')}, ${entries(bc)}).</p>
      <p>Your current data is saved first. If you change your mind, use <strong>Undo last restore</strong> in Settings.</p>`,
     'Replace and restore', true);
   if (!ok) return;

@@ -29,6 +29,7 @@ export function fmtWeight(value, from, to = from) {
 //   reps:     whole numbers only ({ whole: true })
 // Returns { ok: true, value } (value is null for an empty box) or { ok: false, error }.
 export const MAX_NUMBER_INPUT = 9999; // far above any real rep count or weight
+// whole: reps (whole numbers, at least 1). Weights may be 0 (body-weight exercises).
 export function parseNumberInput(text, { whole = false } = {}) {
   const t = String(text ?? '').trim();
   if (t === '') return { ok: true, value: null };
@@ -36,6 +37,7 @@ export function parseNumberInput(text, { whole = false } = {}) {
   if (!whole && !/^(\d+([.,]\d*)?|[.,]\d+)$/.test(t)) return { ok: false, error: 'Numbers only, e.g. 72.5' };
   const value = whole ? parseInt(t, 10) : parseFloat(t.replace(',', '.'));
   if (!Number.isFinite(value) || value > MAX_NUMBER_INPUT) return { ok: false, error: 'That number is too large' };
+  if (whole && value < 1) return { ok: false, error: 'At least 1 rep' };
   return { ok: true, value };
 }
 
