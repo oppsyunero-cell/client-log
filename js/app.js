@@ -13,7 +13,7 @@ import * as db from './db.js';
 import {
   buildBackup, backupToFile, shareableFile, shareFile, downloadFile, markBackedUp, validateBackup,
   restoreBackup, undoLastImport, getImportSnapshotInfo, backupStatus, takeAutoSnapshot,
-  listAutoSnapshots, restoreAutoSnapshot, ensureBaselineSnapshot, REMIND_AFTER_CHANGES, AUTO_SNAPSHOT_LIMIT,
+  listAutoSnapshots, restoreAutoSnapshot, ensureBaselineSnapshot, REMIND_AFTER_CHANGES, AUTO_SNAPSHOT_LIMIT, SET_NOTE_MAX,
 } from './backup.js';
 import {
   esc, newId, todayStr, isDateStr, formatDate, formatDateShort, formatDateTime,
@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 
 const main = document.getElementById('main');
@@ -78,7 +78,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v22';
+const APP_BUILD = 'client-log-v23';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -124,9 +124,13 @@ async function start() {
   document.addEventListener('pointermove', onSwipeMove, { passive: false });
   document.addEventListener('pointerup', onSwipeUp);
   document.addEventListener('pointercancel', onSwipeUp);
+  // Any tap keeps the rest alert sound unlocked (iPhone only lets sound start from a tap).
+  document.addEventListener('touchend', unlockSound, { passive: true, capture: true });
+  document.addEventListener('click', unlockSound, { capture: true });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { flushDraft(); scheduleRestPush({ leaving: true }); }
     else {
+      if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); // may need a tap; tried anyway
       updateRestPill(); // back from the lock screen: the time left is worked out from the clock
       holdScreen(); // iPhone drops the "keep screen on" when the app is left
       maybeBackupPrompt('open').catch((err) => console.error(err));
@@ -155,6 +159,7 @@ async function loadState() {
   state.changesSinceBackup = await db.getMeta('changesSinceBackup', await db.getMeta('workoutsSinceBackup', 0));
   state.lastSetAt = await db.getMeta('lastSetAt', null);
   soundPrefs.sound = (await db.getMeta('timerSound', true)) !== false; // this phone only, not in backups
+  lastAlert = await db.getMeta('lastAlert', null);
   soundPrefs.warn = (await db.getMeta('restWarn', true)) !== false;
   pushState.sub = await db.getMeta('pushSub', null); // this phone only, not in backups
   const savedRest = await db.getMeta('restDefault', REST_DEFAULT); // also re-read after a restore
@@ -1097,7 +1102,7 @@ async function saveWorkout() {
       name: e.name.trim(),
       planned: !!e.planned || e.sets.some((s) => s.hint),
       // (a set logged one at a time keeps the time it was logged)
-      sets: e.sets.filter((s) => s.reps != null || s.weight != null).map((s) => ({ reps: s.reps, weight: s.weight, ...(s.at != null ? { at: s.at } : {}) })),
+      sets: e.sets.filter((s) => s.reps != null || s.weight != null).map((s) => ({ reps: s.reps, weight: s.weight, ...(s.at != null ? { at: s.at } : {}), ...(s.note ? { note: s.note } : {}) })),
     }))
     .filter((e) => e.sets.length || (e.name && !e.planned))
     .map(({ name, sets }) => ({ name, sets }));
@@ -1688,12 +1693,13 @@ function setRowHtml(it, n, rest, name, pr = false) {
     <button class="swipe-act swipe-repeat" data-action="swipe-repeat" tabindex="-1">↻ Repeat</button>
     <button class="swipe-act swipe-delete" data-action="swipe-delete" tabindex="-1">Delete</button>
     <button class="hset" data-action="edit-set" ${ref}
-      aria-label="Set ${n}: ${it.set.reps ?? 'no'} reps${w == null ? '' : `, ${esc(fmtNum(w, 2))} ${state.unit}`}${pr ? ', personal record' : ''}. Tap to edit or delete. Swipe right to repeat, left to delete.">
+      aria-label="Set ${n}: ${it.set.reps ?? 'no'} reps${w == null ? '' : `, ${esc(fmtNum(w, 2))} ${state.unit}`}${pr ? ', personal record' : ''}${it.set.note ? `. Note: ${esc(it.set.note)}` : ''}. Tap to edit or delete. Swipe right to repeat, left to delete.">
     <span class="hset-num">${n}</span>
     <span class="hset-when"><span class="hset-time">${esc(time)}${pr ? TROPHY : ''}</span>${rest != null ? `<span class="hset-rest">rest ${esc(fmtRest(rest))}</span>` : ''}</span>
     <span class="hset-reps">${it.set.reps == null ? '—' : it.set.reps}<small>rep</small></span>
     <span class="hset-weight">${w == null ? '—' : esc(fmtNum(w, 2))}<small>${w == null ? '' : state.unit}</small></span>
     <span class="hset-chev" aria-hidden="true">›</span>
+    ${it.set.note ? `<span class="hset-note">${esc(it.set.note)}</span>` : ''}
   </button></div>`;
 }
 
@@ -1870,7 +1876,7 @@ async function openSetSheet({ mode, name, sessionId = null, ex = null, idx = nul
   }
   const p = previousSet(sessions, name, mode === 'edit' ? { sessionId, ex, idx } : null);
   const prev = p ? { reps: p.set.reps, weight: p.set.weight == null ? null : Math.round(convert(p.set.weight, p.unit, unit) * 100) / 100 } : null;
-  const v = values || (current ? { reps: numText(current.reps), weight: numText(current.weight) } : { reps: '', weight: '' });
+  const v = values || (current ? { reps: numText(current.reps), weight: numText(current.weight), note: current.note || '' } : { reps: '', weight: '', note: '' });
   closeOverlay();
   overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
     <form class="sheet set-sheet" role="dialog" aria-modal="true" aria-label="${mode === 'add' ? 'Log a set' : 'Edit set'}" data-form="set-sheet" novalidate
@@ -1884,6 +1890,8 @@ async function openSetSheet({ mode, name, sessionId = null, ex = null, idx = nul
         <label class="field"><span>Weight (${unit}) <span class="hint">optional</span></span>
           <input type="text" inputmode="decimal" name="weight" id="ss-weight" value="${esc(v.weight)}" placeholder="${mode === 'add' ? esc(numText(prev?.weight)) : ''}" autocomplete="off"></label>
       </div>
+      <label class="field note-field"><span>Note <span class="hint">optional</span></span>
+        <input type="text" name="note" id="ss-note" value="${esc(v.note || '')}" maxlength="${SET_NOTE_MAX}" placeholder="e.g. slow tempo, left knee sore" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"></label>
       ${mode === 'add' && prev ? '<button type="button" class="same-btn" data-action="sheet-same">↺ Same as last time</button>' : ''}
       <div class="field-error" id="ss-error" aria-live="polite"></div>
       <button type="submit" class="btn primary block">${mode === 'add' ? 'Save set' : 'Save changes'}</button>
@@ -1892,6 +1900,11 @@ async function openSetSheet({ mode, name, sessionId = null, ex = null, idx = nul
   document.body.classList.add('no-scroll');
   const first = overlayRoot.querySelector(mode === 'add' ? '#ss-reps' : '#ss-reps');
   if (first) first.focus();
+}
+
+// One line of text: spaces tidied, at most SET_NOTE_MAX characters.
+function cleanNote(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, SET_NOTE_MAX);
 }
 
 function sheetSame(form) {
@@ -1912,7 +1925,8 @@ function readSheet(form) {
   mark(form.elements.reps, !reps.ok || (reps.value == null && weight.value == null));
   mark(form.elements.weight, !weight.ok);
   if (problems.length) { err.textContent = problems.join(' · '); return null; }
-  return { reps: reps.value, weight: weight.value };
+  const note = cleanNote(form.elements.note?.value);
+  return { reps: reps.value, weight: weight.value, ...(note ? { note } : {}) };
 }
 
 // Typo check: much higher or lower than the set before? Returns true to go ahead.
@@ -1939,7 +1953,7 @@ async function saveSetSheet(form) {
   if (!value) return;
   const { mode, name } = form.dataset;
   const reopen = { mode, name, sessionId: form.dataset.session || null, ex: form.dataset.ex === '' ? null : Number(form.dataset.ex),
-    idx: form.dataset.set === '' ? null : Number(form.dataset.set), values: { reps: form.elements.reps.value, weight: form.elements.weight.value } };
+    idx: form.dataset.set === '' ? null : Number(form.dataset.set), values: { reps: form.elements.reps.value, weight: form.elements.weight.value, note: form.elements.note?.value || '' } };
   if (!(await confirmNotTypo(form, value))) { await openSetSheet(reopen); return; } // "Go back": keep what was typed
   if (mode === 'add') await logNewSet(c, name, value);
   else await editSet(c, reopen, value);
@@ -1996,7 +2010,9 @@ async function editSet(c, ref, value) {
   const w = await findSetForChange(c, ref);
   if (!w) return;
   const set = w.exercises[ref.ex].sets[ref.idx];
-  w.exercises[ref.ex].sets[ref.idx] = { ...set, reps: value.reps, weight: value.weight }; // keeps its time
+  const changed = { ...set, reps: value.reps, weight: value.weight }; // keeps its time
+  if (value.note) changed.note = value.note; else delete changed.note;
+  w.exercises[ref.ex].sets[ref.idx] = changed;
   w.updatedAt = Date.now();
   await db.put('workouts', w);
   closeOverlay();
@@ -2541,6 +2557,7 @@ function finishRest(now) {
   saveRest();
   drawRestPill();
   releaseScreen();
+  if (!live && soundPrefs.sound) noteAlert('not played: the app was not on screen when the rest ended');
   if (live) {
     if (soundPrefs.sound) playAlert();
     restPillEl.classList.remove('flash');
@@ -2550,17 +2567,78 @@ function finishRest(now) {
   restHideTimer = setTimeout(stopRestTimer, 8000);
 }
 
-// Sound: iPhone only allows it after a tap, so the sound is "unlocked" on the tap that saves a set.
+// Sound: iPhone only allows it after a tap, so every tap "unlocks" it (see the listeners in init).
 // audioSession "playback" (newer iOS) lets it play even when the phone is on silent.
 // It can only play while the app is open on screen: iPhone pauses web apps in the background.
+// iPhone can put the sound to sleep ("suspended", or "interrupted" after a call, Siri, a notification
+// or other audio). Each tap wakes it (or makes a new one), and the alert also has a back-up:
+// an <audio> player unlocked on a tap, used if the main sound is still asleep at the end of a rest.
 const soundPrefs = { sound: true, warn: true }; // Settings → Rest timer sound (this phone only)
 let audioCtx = null;
+let backupPlayer = null; // HTMLAudioElement, unlocked on a tap
+let backupReady = false;
+let alertWavUrl = null;
+let lastAlert = null; // { at, how } shown in Rest timer settings
+
 function unlockSound() {
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* older iOS */ }
   try {
+    if (audioCtx && (audioCtx.state === 'closed' || audioCtx.state === 'interrupted')) {
+      try { audioCtx.close(); } catch { /* already closed */ }
+      audioCtx = null;
+    }
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === 'suspended') audioCtx.resume();
+    if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
+    // A silent sample during the tap keeps iPhone's sound switched on.
+    const b = audioCtx.createBuffer(1, 1, 22050);
+    const src = audioCtx.createBufferSource();
+    src.buffer = b;
+    src.connect(audioCtx.destination);
+    src.start(0);
   } catch { /* no sound on this device */ }
+  if (!backupReady) {
+    try {
+      if (!backupPlayer) { backupPlayer = new Audio(); backupPlayer.preload = 'auto'; }
+      backupPlayer.src = silentWavUrl();
+      const p = backupPlayer.play();
+      if (p) p.then(() => { backupPlayer.pause(); backupPlayer.src = alertWav(); backupPlayer.load(); backupReady = true; }).catch(() => {});
+    } catch { /* no <audio> */ }
+  }
+}
+
+// The alert as a sound file (3 rising beeps, twice), made once, for the back-up player.
+function wavUrl(samples, rate) {
+  const n = samples.length;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
+let silentUrl = null;
+function silentWavUrl() { return silentUrl || (silentUrl = wavUrl(new Float32Array(2205), 22050)); }
+function alertWav() {
+  if (alertWavUrl) return alertWavUrl;
+  const rate = 22050;
+  const out = new Float32Array(Math.round(rate * 2.0));
+  for (const round of [0, 1.0]) {
+    [880, 1175, 1568].forEach((f, i) => {
+      const start = Math.round((0.05 + round + i * 0.22) * rate);
+      const len = Math.round(0.18 * rate);
+      for (let k = 0; k < len && start + k < out.length; k++) {
+        const t = k / rate;
+        const ph = (t * f) % 1;
+        const tri = 4 * Math.abs(ph - 0.5) - 1;
+        const env = Math.min(1, t / 0.015, (0.18 - t) / 0.04);
+        out[start + k] += tri * 0.8 * Math.max(0, env);
+      }
+    });
+  }
+  return (alertWavUrl = wavUrl(out, rate));
 }
 
 function tone(freq, start, length, peak) {
@@ -2577,27 +2655,51 @@ function tone(freq, start, length, peak) {
   osc.stop(start + length + 0.02);
 }
 
-// End of rest: 3 rising beeps, twice (~2 s).
-function playAlert() {
+// Wakes the main sound if it is asleep; true if it is running.
+async function soundAwake() {
+  if (!audioCtx || audioCtx.state === 'closed') return false;
+  if (audioCtx.state !== 'running') {
+    try { await Promise.race([audioCtx.resume(), new Promise((r) => setTimeout(r, 300))]); } catch { /* still asleep */ }
+  }
+  return audioCtx.state === 'running';
+}
+
+function noteAlert(how) {
+  lastAlert = { at: Date.now(), how };
+  db.setMeta('lastAlert', lastAlert).catch(() => {});
+  const el = document.getElementById('last-alert');
+  if (el) el.textContent = `Last alert: ${clockTime(lastAlert.at)} · ${how}`;
+}
+
+// End of rest: 3 rising beeps, twice (~2 s). Main sound, or the back-up player if that is asleep.
+async function playAlert() {
   window.restBeeps = (window.restBeeps || 0) + 1; // lets automated tests see it happened
-  if (!audioCtx) return;
-  try {
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    const t = audioCtx.currentTime + 0.05;
-    for (const round of [0, 1.0]) {
-      [880, 1175, 1568].forEach((f, i) => tone(f, t + round + i * 0.22, 0.18, 0.9));
-    }
-  } catch { /* ignore */ }
+  if (await soundAwake()) {
+    try {
+      const t = audioCtx.currentTime + 0.05;
+      for (const round of [0, 1.0]) {
+        [880, 1175, 1568].forEach((f, i) => tone(f, t + round + i * 0.22, 0.18, 0.9));
+      }
+      noteAlert('played');
+      return;
+    } catch { /* try the back-up */ }
+  }
+  if (backupReady && backupPlayer) {
+    try {
+      backupPlayer.currentTime = 0;
+      await backupPlayer.play();
+      noteAlert('played (back-up player)');
+      return;
+    } catch { /* blocked */ }
+  }
+  noteAlert(audioCtx ? `not played: iPhone kept the sound off (${audioCtx.state})` : 'not played: no tap since the app opened');
 }
 
 // 3 seconds left: one short, soft tick.
-function playTick() {
+async function playTick() {
   window.restTicks = (window.restTicks || 0) + 1;
-  if (!audioCtx) return;
-  try {
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    tone(1046, audioCtx.currentTime + 0.02, 0.08, 0.4);
-  } catch { /* ignore */ }
+  if (!(await soundAwake())) return;
+  try { tone(1046, audioCtx.currentTime + 0.02, 0.08, 0.4); } catch { /* ignore */ }
 }
 
 // Keep the screen on while a rest timer runs, so the phone doesn't lock (and silence the alert).
@@ -2764,7 +2866,8 @@ function restSettingsHtml() {
     ${sw('warn', '3-second warning', 'A short tick 3 seconds before the end.')}
     ${pushSettingsHtml()}
     <button class="btn secondary block" data-action="rest-test-sound">▶ Test sound</button>
-    <p class="hint">The beep only plays while the app is open on screen, and the screen stays on during a rest. If you hear nothing, turn the volume up.</p>`;
+    <p class="hint">The beep only plays while the app is open on screen, and the screen stays on during a rest. If you hear nothing, turn the volume up.</p>
+    <p class="hint" id="last-alert">${lastAlert ? `Last alert: ${esc(clockTime(lastAlert.at))} · ${esc(lastAlert.how)}` : ''}</p>`;
 }
 
 function openRestSettings() {

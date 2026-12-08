@@ -8,7 +8,9 @@
 // "workouts" are logged sessions; "plans" are saved workout plans (Push, Pull...).
 // Format 1 files (made before workout plans existed) have no "plans" and still import.
 //
-// Sets logged one at a time also carry "at": the time the set was saved (milliseconds).
+// Sets logged one at a time also carry "at": the time the set was saved (milliseconds),
+// and any set can carry a short "note" (text, up to SET_NOTE_MAX characters).
+export const SET_NOTE_MAX = 300;
 // Older files have no times; they still import.
 // settings.restDefault (default rest time in seconds) is optional too: older files keep the current one.
 //
@@ -227,6 +229,7 @@ export function validateBackup(obj) {
         if (!isOptCount(s.reps)) add(`${exWhere}, set ${k + 1} has invalid reps.`);
         if (!isOptAmount(s.weight)) add(`${exWhere}, set ${k + 1} has an invalid weight.`);
         if (s.at != null && !(typeof s.at === 'number' && Number.isFinite(s.at) && s.at > 0)) add(`${exWhere}, set ${k + 1} has an invalid time.`);
+        if (s.note != null && !(typeof s.note === 'string' && s.note.length <= SET_NOTE_MAX)) add(`${exWhere}, set ${k + 1} has an invalid note.`);
       });
     });
   });

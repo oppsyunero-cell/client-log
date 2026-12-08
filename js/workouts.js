@@ -252,7 +252,7 @@ export function addSetToToday(sessions, { clientId, name, set, unit, today, newI
   let ex = null;
   for (const e of w.exercises) if (exerciseKey(e.name) === key) ex = e; // the last matching one
   if (!ex) { ex = { name: name.trim(), sets: [] }; w.exercises.push(ex); }
-  ex.sets.push({ reps: set.reps, weight, ...(set.at != null ? { at: set.at } : {}) });
+  ex.sets.push({ reps: set.reps, weight, ...(set.at != null ? { at: set.at } : {}), ...(set.note ? { note: set.note } : {}) });
   delete w.endedAt; // a set after "End" carries the session on
   w.updatedAt = now;
   return w;

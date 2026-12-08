@@ -1060,6 +1060,21 @@ await test('Live session: starts with the first set, ends with End or an hour id
   assert(!bad.ok && bad.errors.some((e) => e.includes('end time')), 'a broken end time is caught in a backup');
 });
 
+await test('Set notes: saved with the set, kept in backups, a broken note is caught', () => {
+  const t0 = Date.parse('2026-12-08T15:00:00');
+  const w = addSetToToday([], { clientId: 'c', name: 'Row', set: { reps: 10, weight: 50, at: t0, note: 'slow tempo' }, unit: 'kg', today: '2026-12-08', newId: () => 'n1', now: t0 });
+  assertEqual(w.exercises[0].sets[0], { reps: 10, weight: 50, at: t0, note: 'slow tempo' }, 'note saved');
+  const w2 = addSetToToday([w], { clientId: 'c', name: 'Row', set: { reps: 8, weight: 50, at: t0 + 1 }, unit: 'kg', today: '2026-12-08', newId: () => 'n2', now: t0 + 1 });
+  assert(!('note' in w2.exercises[0].sets[1]), 'no note: no note field');
+  const file = wrap(sampleData('x'));
+  file.data.workouts[0].exercises[0].sets[0].note = 'left knee sore';
+  const ok = validateBackup(throughFile(file));
+  assert(ok.ok, (ok.errors || []).join('; '));
+  file.data.workouts[0].exercises[0].sets[0].note = 'x'.repeat(301);
+  const bad = validateBackup(throughFile(file));
+  assert(!bad.ok && bad.errors.some((e) => e.includes('invalid note')), 'a too-long note is caught');
+});
+
 await test('Backups keep set times; old backups without times still import', async () => {
   await freshDb();
   const data = sampleData('z');
