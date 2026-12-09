@@ -31,8 +31,9 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.8.6';
+const APP_VERSION = '1.8.7';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
+let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -78,7 +79,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v28';
+const APP_BUILD = 'client-log-v29';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -442,6 +443,7 @@ async function render() {
   }
   await refreshLive();
   updateDock();
+  setTimeout(findTooWide, 600); // note anything wider than the screen (shown in Settings)
 }
 
 function notFound(what) {
@@ -2357,7 +2359,7 @@ async function viewSettings() {
 
     <h2>About</h2>
     <div class="card version-card"><span>App version</span><strong id="app-version">${APP_VERSION}</strong></div>
-    <p class="muted tiny-note">Screen <span id="vv-info">${viewportInfo}</span></p>
+    <p class="muted tiny-note">Screen <span id="vv-info">${viewportInfo}</span> · Too wide: <span id="wide-info">${esc(wideInfo || 'nothing seen')}</span></p>
     <p class="hint">Updates download by themselves when you have signal. When one is ready, a banner at the top says “Update ready · Tap to reload”.</p>`;
 }
 
@@ -2818,6 +2820,35 @@ async function setSoundPref(key, on) {
 // sometimes keeps a too-short "layout" screen height, so position: fixed; bottom: 0 lands
 // mid-screen. We measure how far the real visible bottom is below that, and move the bar down.
 // ===================================================================
+// Finds anything sticking out past the screen's right or left edge (which would let the page move
+// sideways). Things inside a box that already cuts them off (sliding set rows) don't count.
+// The last one found is shown in Settings, so a screenshot names the culprit.
+function findTooWide() {
+  try {
+    const vw = document.documentElement.clientWidth;
+    const clips = (el) => {
+      for (let a = el.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+        const o = getComputedStyle(a).overflowX;
+        if (o !== 'visible') return true;
+      }
+      return false;
+    };
+    let worst = null;
+    for (const el of document.body.querySelectorAll('*')) {
+      if (!el.getClientRects().length) continue;
+      const r = el.getBoundingClientRect();
+      const over = Math.max(r.right - vw, -r.left);
+      if (over > 1 && (!worst || over > worst.over) && !clips(el)) worst = { el, over };
+    }
+    if (!worst) return;
+    const e = worst.el;
+    const name = `${e.tagName.toLowerCase()}${e.id ? '#' + e.id : ''}${typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\s+/).slice(0, 2).join('.') : ''}`;
+    wideInfo = `${name} +${Math.round(worst.over)}px on ${location.hash || '#/'} (${vw}px wide)`;
+    const out = document.getElementById('wide-info');
+    if (out) out.textContent = wideInfo;
+  } catch { /* only a helper */ }
+}
+
 function watchViewport() {
   const vv = window.visualViewport;
   const root = document.documentElement;
@@ -2848,6 +2879,7 @@ function watchViewport() {
     viewportInfo = `${Math.round(window.screen?.height || 0)} · ${Math.round(window.innerHeight)} · ${vv ? `${Math.round(vv.height)}+${Math.round(vv.offsetTop)}` : '-'} · ${fix}`;
     const out = document.getElementById('vv-info');
     if (out) out.textContent = viewportInfo;
+    setTimeout(findTooWide, 400);
   };
   const schedule = () => { if (!raf) raf = requestAnimationFrame(place); };
   // Nudge iPhone to recalculate its layout (a no-op scroll), then measure.

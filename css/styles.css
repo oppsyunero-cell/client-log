@@ -378,12 +378,12 @@ body.has-rest .toast, body.has-fab .toast { bottom: calc(var(--dock-h) + 100px +
 .quick-set input { background: var(--card-2); }
 .compare-sub { color: var(--muted); font-size: 13px; margin: 2px 0 8px; }
 .compare-row {
-  display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: baseline;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline;
   padding: 9px 0; border-top: 0.5px solid var(--line);
 }
 .compare-label { color: var(--muted); font-size: 15px; font-weight: 500; }
 .compare-now { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
-.chg { min-width: 112px; text-align: right; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.chg { min-width: 0; text-align: right; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .chg.up { color: var(--pink); }
 .chg.down { color: var(--muted); }
 .chg.same { color: var(--muted); }
@@ -501,7 +501,7 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom) - var(-
 .center { text-align: center; }
 
 /* Top bar: ‹ back · title (+ grey line) · Next › */
-.navbar { display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 10px; min-height: 52px; }
+.navbar { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 52px; }
 .nav-btn { width: 44px; height: 44px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--card); color: var(--text); }
 .nav-btn svg { width: 22px; height: 22px; }
 .nav-title { min-width: 0; text-align: center; }
@@ -512,7 +512,7 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom) - var(-
 .nav-spacer { width: 44px; }
 
 /* Tabs: a wide pill for the open one, round icon buttons for the rest */
-.ex-tabs { display: flex; gap: 10px; margin: 14px 0 6px; }
+.ex-tabs { display: flex; gap: 10px; margin: 14px 0 6px; min-width: 0; }
 .ex-tab { flex: none; width: 52px; height: 48px; border: 0; border-radius: 999px; display: flex; align-items: center; justify-content: center; gap: 8px;
   background: var(--card-2); color: var(--text); font: inherit; font-size: 17px; font-weight: 600; }
 .ex-tab svg { width: 22px; height: 22px; flex: none; }
