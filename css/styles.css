@@ -644,3 +644,6 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom) - var(-
 h1, h2, h3, p, .subtitle, .row-title, .field-error, .notice { overflow-wrap: anywhere; }
 .page-head > * { min-width: 0; }
 .page-head > .btn, .page-head > a.btn { flex: none; }
+
+/* The app never scrolls sideways (a swiped row or a stray drag can't shift the whole page) */
+html, body { overflow-x: clip; max-width: 100%; }

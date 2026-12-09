@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.8.5';
+const APP_VERSION = '1.8.6';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 
 const main = document.getElementById('main');
@@ -78,7 +78,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v27';
+const APP_BUILD = 'client-log-v28';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1837,8 +1837,9 @@ function setsTabHtml(c, sessions, name, today, rec) {
       <a class="xday-head" href="#/day/${esc(date)}"><span>${esc(dayHeading(date, today))} <span aria-hidden="true">›</span></span>${rec.prDays.has(date) ? `<span class="pr-badge">${TROPHY} Volume</span>` : ''}</a>
       <div class="xlist">${items.length ? setListHtml(items, name, rec.prSets) : `<p class="xempty">${empty}</p>`}</div>
     </section>`;
-  return `${dayBlock(today, exerciseSets(sessions, name, today), 'No sets yet today. Tap <strong>+</strong> to log one.')}
-    ${cmp ? compareCardHtml(cmp) : ''}
+  // "Compared to previous" first, then today's sets, then earlier days.
+  return `${cmp ? compareCardHtml(cmp) : ''}
+    ${dayBlock(today, exerciseSets(sessions, name, today), 'No sets yet today. Tap <strong>+</strong> to log one.')}
     ${earlierDates.map((date) => dayBlock(date, exerciseSets(sessions, name, date), 'No sets recorded')).join('')}
     ${!todayItems.length && !earlierDates.length ? `<p class="muted small center">${esc(c.name)} hasn’t logged this exercise yet.</p>` : ''}`;
 }
