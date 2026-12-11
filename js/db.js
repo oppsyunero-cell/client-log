@@ -28,6 +28,8 @@ export function closeDB() {
   dbPromise = null;
 }
 
+const OPEN_TIMEOUT_MS = 6000;
+
 export function openDB() {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
@@ -52,6 +54,9 @@ export function openDB() {
         resolve(d);
       };
       req.onerror = () => reject(req.error);
+      // iPhone sometimes never answers the first open after the app is relaunched.
+      // Give up after a while so the app can say so (and offer a reload) instead of hanging.
+      setTimeout(() => reject(new Error('The phone’s storage didn’t answer. Reload the app to try again.')), OPEN_TIMEOUT_MS);
       req.onblocked = () => reject(new Error('The database is busy. Close other tabs of this app and try again.'));
     });
     dbPromise.catch(() => { dbPromise = null; });

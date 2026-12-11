@@ -9,7 +9,7 @@
 // Bump APP_BUILD in js/app.js to the same name (a test checks they match).
 // This only affects the app's code. Client data lives in IndexedDB and is never touched here.
 
-const CACHE = 'client-log-v29';
+const CACHE = 'client-log-v30';
 const APP_FILES = [
   './',
   './index.html',
@@ -23,6 +23,7 @@ const APP_FILES = [
   './js/timer.js',
   './js/exercises.js',
   './js/push-config.js',
+  './js/boot.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -50,6 +51,32 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'version?') event.source?.postMessage({ type: 'version', version: CACHE });
 });
 
+// How long to wait for the website when the phone has no saved copy of a file.
+// Without a limit, a weak signal at the gym left a blank white screen until the app was closed.
+const NETWORK_WAIT_MS = 4000;
+
+// Puts back any app file missing from the saved copy (iPhone can clear it), quietly, in the background.
+async function refill() {
+  const cache = await caches.open(CACHE);
+  for (const f of APP_FILES) {
+    if (await cache.match(f, { ignoreSearch: true })) continue;
+    try {
+      const res = await fetch(new Request(f, { cache: 'reload' }));
+      if (res.ok && !res.redirected) await cache.put(f, res);
+    } catch { /* no signal: try again next time */ }
+  }
+}
+
+function offlinePage() {
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Liftly</title></head>
+<body style="margin:0;min-height:100vh;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:16px;background:#000;color:#fff;font-family:-apple-system,system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box">
+<p style="font-size:20px;font-weight:700;margin:0">Liftly couldn’t load</p>
+<p style="color:#98989d;margin:0">The signal is too weak to fetch the app right now. Your data is safe on this phone.</p>
+<a href="./" style="background:#30d158;color:#000;font-weight:600;text-decoration:none;padding:14px 28px;border-radius:999px">Try again</a>
+</body></html>`, { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -59,7 +86,9 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const cached = await cache.match(cacheKey, { ignoreSearch: true });
+    // Any saved copy will do, even from an older version, rather than waiting on the network.
+    const cached = (await cache.match(cacheKey, { ignoreSearch: true }))
+      || (await caches.match(cacheKey, { ignoreSearch: true }));
     const fresh = fetch(req)
       .then((res) => {
         if (res.ok && !res.redirected) cache.put(cacheKey, res.clone());
@@ -70,9 +99,13 @@ self.addEventListener('fetch', (event) => {
       event.waitUntil(fresh);
       return cached;
     }
-    return (await fresh) || new Response('You are offline and this page has not been saved yet.', {
-      status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-    });
+    // Not saved on the phone: fetch it, but never wait forever.
+    event.waitUntil(fresh.then(() => refill()));
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), NETWORK_WAIT_MS));
+    const res = await Promise.race([fresh, timeout]);
+    if (res) return res;
+    if (req.mode === 'navigate') return offlinePage();
+    return new Response('', { status: 504, statusText: 'Offline' });
   })());
 });
 

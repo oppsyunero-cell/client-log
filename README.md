@@ -114,7 +114,8 @@ Data you enter in the computer preview stays in that browser only.
 | `js/util.js` | Small helpers for dates and safe text |
 | `js/workouts.js` | Session and exercise calculations: volume, stats, days, sets per exercise, rest between sets, Compared to previous |
 | `js/timer.js` | Rest timer arithmetic (worked out from timestamps) |
-| `sw.js` | Service worker: keeps the app working offline |
+| `js/boot.js` | Start-up safety net: offers Reload if the app hasn't started in 8 seconds, and notes why (Settings) |
+| `sw.js` | Service worker: keeps the app working offline; waits at most 4 s for the website when a file isn't saved on the phone, then shows a Try again page |
 | `manifest.webmanifest` | App name, icon and colours for "Add to Home Screen" |
 | `icons/` | App icons (made by `tools/make-icons.mjs`) |
 | `tests/` | Automated tests for the data and backup logic |

@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.8.7';
+const APP_VERSION = '1.8.8';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
@@ -79,7 +79,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v29';
+const APP_BUILD = 'client-log-v30';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -97,19 +97,32 @@ start();
 // Start-up
 // ===================================================================
 
+// Tells the start-up safety net (js/boot.js) how far start-up got.
+function bootStage(stage) {
+  if (window.liftlyBoot) window.liftlyBoot.stage = stage;
+}
+
 async function start() {
+  bootStage('opening the database');
   try {
     await loadState();
   } catch (err) {
-    main.innerHTML = `<div class="notice danger"><strong>The app couldn't open its storage on this device.</strong><br>${esc(err.message)}</div>`;
+    if (window.liftlyBoot) window.liftlyBoot.started = true; // this screen replaces the safety net's
+    try { localStorage.setItem('liftly-startup-problem', JSON.stringify({ at: Date.now(), stage: `opening the database: ${err.message}` })); } catch { /* ignore */ }
+    main.innerHTML = `<div class="notice danger"><strong>The app couldn't open its storage on this device.</strong><br>${esc(err.message)}</div>
+      <button type="button" class="btn primary block" id="storage-reload">Reload</button>`;
+    document.getElementById('storage-reload').addEventListener('click', () => location.reload());
     return;
   }
+  bootStage('saving the starting snapshot');
   try {
     await ensureBaselineSnapshot();
   } catch (err) {
     console.error('Starting snapshot not saved', err);
   }
+  bootStage('checking storage');
   await checkStorage();
+  bootStage('loading the rest timer');
   await loadRestTimer().catch((err) => console.error('Timer not loaded', err));
   await refreshLive();
   updateDock();
@@ -142,7 +155,9 @@ async function start() {
   watchViewport();
   window.addEventListener('hashchange', render);
   if (!location.hash) history.replaceState(null, '', '#/clients');
+  bootStage('drawing the first screen');
   await render();
+  if (window.liftlyBoot) window.liftlyBoot.started = true;
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js')
       .then((reg) => { swRegistration = reg; })
@@ -2312,6 +2327,11 @@ async function viewSettings() {
     const est = await navigator.storage?.estimate?.();
     if (est?.usage != null) usage = `<li>Space used by the app: ${Math.max(1, Math.round(est.usage / 1024))} KB</li>`;
   } catch { /* not available */ }
+  let startupProblem = '';
+  try {
+    const sp = JSON.parse(localStorage.getItem('liftly-startup-problem') || 'null');
+    if (sp?.at) startupProblem = `<li>Last slow start: ${esc(shortTime(sp.at))}, stuck ${esc(sp.stage)}</li>`;
+  } catch { /* not available */ }
   const persistText = state.persist === true
     ? '✅ The phone has agreed to keep this app’s data permanently.'
     : state.persist === 'unsupported'
@@ -2353,7 +2373,7 @@ async function viewSettings() {
     <ul class="status-list">
       <li>${state.installed ? '✅ Running as an installed app.' : '⚠️ Running in the browser. Install it: in Safari tap Share → “Add to Home Screen”.'}</li>
       <li>${persistText}</li>
-      ${usage}
+      ${usage}${startupProblem}
       <li>Your data is stored only on this device. The app never sends it anywhere.</li>
     </ul>
 
