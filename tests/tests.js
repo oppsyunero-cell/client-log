@@ -12,7 +12,7 @@ import { isDateStr, relativeDate } from '../js/util.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
-  unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines, sessionStatus, SESSION_IDLE_MS,
+  unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines, sessionStatus, SESSION_IDLE_MS, planHistory,
 } from '../js/workouts.js';
 import { suggestExercises, EXERCISE_LIBRARY } from '../js/exercises.js';
 import { startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest, REST_DEFAULT, REST_CHOICES, REST_DEFAULT_CHOICES } from '../js/timer.js';
@@ -1073,6 +1073,23 @@ await test('Set notes: saved with the set, kept in backups, a broken note is cau
   file.data.workouts[0].exercises[0].sets[0].note = 'x'.repeat(301);
   const bad = validateBackup(throughFile(file));
   assert(!bad.ok && bad.errors.some((e) => e.includes('invalid note')), 'a too-long note is caught');
+});
+
+await test('Workouts: last done and which one was done last time', () => {
+  const plans = [
+    { id: 'A', name: 'Push', exercises: ['Bench', 'Shoulder press', 'Dips'] },
+    { id: 'B', name: 'Pull', exercises: ['Row', 'Lat pulldown'] },
+    { id: 'C', name: 'Legs', exercises: ['Squat', 'Leg press'] },
+  ];
+  const day = (date, names, planId) => ({ id: date + (planId || ''), clientId: 'c', date, unit: 'kg', ...(planId ? { planId } : {}),
+    exercises: names.map((n) => ({ name: n, sets: [{ reps: 5, weight: 50 }] })) });
+  const sessions = [day('2026-12-01', ['bench', 'Shoulder Press']), day('2026-12-03', ['Row', 'Curl']), day('2026-12-05', ['Squat'], 'C'), day('2026-12-07', ['Bench'], 'A')];
+  const h = planHistory(plans, sessions, '2026-12-07');
+  assertEqual([h.lastDone.get('A'), h.lastDone.get('B'), h.lastDone.get('C')], ['2026-12-07', '2026-12-03', '2026-12-05'], 'last done dates');
+  assertEqual([h.todayId, h.lastId], ['A', 'C'], 'today = Push (tagged), last time = Legs (tagged)');
+  const h2 = planHistory(plans, sessions.slice(0, 2), '2026-12-07');
+  assertEqual([h2.todayId, h2.lastId], [null, 'B'], 'untagged: matched by exercises');
+  assertEqual(planHistory(plans, [day('2026-12-06', ['Curl'])], '2026-12-07').lastId, null, 'no matching workout');
 });
 
 await test('Backups keep set times; old backups without times still import', async () => {

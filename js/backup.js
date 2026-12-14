@@ -195,6 +195,9 @@ export function validateBackup(obj) {
     else if (clientIds.has(c.id)) add(`${where} has the same ID as another client.`);
     else clientIds.add(c.id);
     if (typeof c.name !== 'string' || !c.name.trim()) add(`${where} has no name.`);
+    if (c.restDefault != null && !validRestDefault(c.restDefault)) add(`${where} has an invalid rest time.`);
+    if (c.restByExercise != null && (typeof c.restByExercise !== 'object' || Array.isArray(c.restByExercise)
+      || Object.values(c.restByExercise).some((s) => !validRestDefault(s)))) add(`${where} has invalid exercise rest times.`);
     for (const f of ['goal', 'phone', 'email', 'notes']) {
       if (!isOptText(c[f])) add(`${where} has an invalid ${f}.`);
     }
@@ -217,6 +220,7 @@ export function validateBackup(obj) {
   d.workouts.forEach((w, i) => {
     const where = `Workout ${i + 1}`;
     if (!checkOwned(w, where, workoutIds)) return;
+    if (w.planId != null && typeof w.planId !== 'string') add(`${where} has an invalid workout link.`);
     if (w.endedAt != null && !(typeof w.endedAt === 'number' && Number.isFinite(w.endedAt) && w.endedAt > 0)) add(`${where} has an invalid end time.`);
     if (!Array.isArray(w.exercises)) return add(`${where} has no exercise list.`);
     w.exercises.forEach((ex, j) => {

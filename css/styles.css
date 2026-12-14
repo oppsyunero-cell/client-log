@@ -647,3 +647,10 @@ h1, h2, h3, p, .subtitle, .row-title, .field-error, .notice { overflow-wrap: any
 
 /* The app never scrolls sideways (a swiped row or a stray drag can't shift the whole page) */
 html, body { overflow-x: clip; max-width: 100%; }
+
+/* Workouts: the one done last time is bold */
+.plan-last .row-title { font-weight: 800; }
+.plan-last { box-shadow: inset 3px 0 0 var(--pink); }
+/* Rest timer settings: one heading per level */
+.rest-h { margin: 16px 0 8px; font-size: 15px; font-weight: 600; color: var(--muted); }
+.rest-keep { margin: 6px 0; }

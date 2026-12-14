@@ -25,13 +25,13 @@ import {
 } from './timer.js';
 import {
   workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
-  exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, addSetToToday, sessionStatus, SESSION_IDLE_MS,
+  exerciseKey, loggedExercises, lastDone, exerciseHistory, planHistory, compareLatest, addSetToToday, sessionStatus, SESSION_IDLE_MS,
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
 } from './workouts.js';
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.8.7';
+const APP_VERSION = '1.9.0';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
@@ -79,7 +79,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v29';
+const APP_BUILD = 'client-log-v30';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1418,6 +1418,9 @@ async function viewPlans() {
   if (!c) return noClientView();
   const [plans, sessions] = await Promise.all([clientPlans(c.id), db.getByClient('workouts', c.id)]);
   const exerciseCount = loggedExercises(sessions).length;
+  const hist = planHistory(plans, sessions, todayStr());
+  const tag = (p) => (p.id === hist.todayId ? '<span class="badge">Today</span>' : p.id === hist.lastId ? '<span class="badge">Last time</span>' : '');
+  const sub = (p) => [plural(p.exercises.length, 'exercise'), hist.lastDone.has(p.id) ? `last done ${relativeDate(hist.lastDone.get(p.id))}` : 'not done yet'].join(' · ');
   const reorder = state.reorderPlans && plans.length > 1;
   const rows = plans.map((p, i) => reorder
     ? `<div class="row">
@@ -1426,9 +1429,9 @@ async function viewPlans() {
         <button class="icon-btn" data-action="plan-move" data-id="${esc(p.id)}" data-d="-1" aria-label="Move ${esc(p.name)} up"${i === 0 ? ' disabled' : ''}>↑</button>
         <button class="icon-btn" data-action="plan-move" data-id="${esc(p.id)}" data-d="1" aria-label="Move ${esc(p.name)} down"${i === plans.length - 1 ? ' disabled' : ''}>↓</button>
       </div>`
-    : `<a class="row" href="#/plan/${encodeURIComponent(p.id)}">
-        <div class="row-main"><div class="row-title">${esc(p.name)}</div>
-          <div class="row-sub">${plural(p.exercises.length, 'exercise')}</div></div>
+    : `<a class="row${p.id === hist.lastId ? ' plan-last' : ''}" href="#/plan/${encodeURIComponent(p.id)}">
+        <div class="row-main"><div class="row-title">${esc(p.name)}${tag(p)}</div>
+          <div class="row-sub">${esc(sub(p))}</div></div>
         <span class="chev" aria-hidden="true">›</span>
       </a>`).join('');
   return `<div class="page-head"><h1>Workouts</h1>
@@ -1821,11 +1824,11 @@ function dayHeading(date, today) {
   return relativeDate(date) === 'Yesterday' ? 'Yesterday' : formatDate(date);
 }
 
-function exTabsHtml(tab) {
+function exTabsHtml(tab, name = "") {
   const t = (id, label) => `<button class="ex-tab${tab === id ? ' on' : ''}" data-action="ex-tab" data-t="${id}" aria-pressed="${tab === id}" aria-label="${label}">${ICONS[id]}${tab === id ? `<span>${label}</span>` : ''}</button>`;
   return `<div class="ex-tabs" role="group" aria-label="Exercise views">
     ${t('sets', 'Sets')}${t('chart', 'Chart')}
-    <button class="ex-tab" data-action="rest-settings" aria-label="Rest timer settings">${ICONS.timer}</button>
+    <button class="ex-tab" data-action="rest-settings" data-name="${esc(name || '')}" aria-label="Rest timer settings">${ICONS.timer}</button>
     ${t('records', 'Records')}
   </div>`;
 }
@@ -1890,6 +1893,7 @@ function recordsTabHtml(rec) {
 }
 
 async function viewExercise(rawName, ctx = null) {
+  currentPlanId = null;
   const c = selectedClient();
   if (!c) return noClientView();
   const sessions = await db.getByClient('workouts', c.id);
@@ -1912,10 +1916,12 @@ async function viewExercise(rawName, ctx = null) {
       <div class="nav-title"><h1 class="nav-name">${esc(name)}</h1><div class="nav-sub">${esc(sub)} · ${state.unit}</div></div>
       ${ctx ? `<a class="nav-next" href="${nextHref}">${last ? 'Finish' : 'Next ›'}</a>` : '<span class="nav-spacer"></span>'}
     </header>
-    ${exTabsHtml(exTab.tab)}
+    ${exTabsHtml(exTab.tab, name)}
     <div class="ex-body">${body}</div>`;
   return { html, after: () => { if (exTab.tab === 'sets') showFab(name); }, screen: 'ex-screen' }; // + only on the Sets tab
 }
+
+let currentPlanId = null; // the workout being trained through (FB 1 → Next), saved on its session
 
 async function viewPlanExercise(id, index) {
   const plan = await db.get('plans', id);
@@ -1925,7 +1931,9 @@ async function viewPlanExercise(id, index) {
   if (!plan.exercises.length) return `<h1>${esc(plan.name)}</h1><p class="muted">This workout has no exercises yet.</p>
     <a class="btn primary block" href="#/plan/${encodeURIComponent(plan.id)}/edit">Add exercises</a>`;
   const i = Math.min(Math.max(0, Number.isInteger(index) ? index : 0), plan.exercises.length - 1);
-  return viewExercise(plan.exercises[i], { plan, index: i });
+  const html = await viewExercise(plan.exercises[i], { plan, index: i });
+  currentPlanId = plan.id;
+  return html;
 }
 
 // The big green + (only on the exercise screen).
@@ -2060,6 +2068,7 @@ async function logNewSet(c, name, value, unit = state.unit, message = 'Set saved
   if (!before) message = `Session started · ${message}`;
   else if (!before.live) message = `Session carried on · ${message}`;
   const session = addSetToToday(sessions, { clientId: c.id, name, set, unit, today, newId, now });
+  if (currentPlanId && !session.planId) session.planId = currentPlanId; // logged through a saved workout
   // If that session has unsaved edits in the full session form (a draft), add the set there too,
   // so saving the draft later can't drop it. Both are written together.
   const key = draftKey(c.id, session.id);
@@ -2553,8 +2562,30 @@ async function setRestDefault(seconds) {
 
 const restLabel = (s) => (s < 120 ? `${s} s` : `${s / 60} min`);
 
+// Rest length for a set: this exercise for this client, else this client's default, else the app's.
+function restFor(clientId, exercise) {
+  const c = state.clients.find((x) => x.id === clientId);
+  return c?.restByExercise?.[exerciseKey(exercise || '')] ?? c?.restDefault ?? restDefault;
+}
+
+async function saveClientRest(clientId, change) {
+  const c = await db.get('clients', clientId);
+  if (!c) return;
+  const next = { ...c, updatedAt: Date.now() };
+  if ('client' in change) { if (change.client) next.restDefault = change.client; else delete next.restDefault; }
+  if ('exercise' in change) {
+    const map = { ...(c.restByExercise || {}) };
+    const key = exerciseKey(change.exercise);
+    if (change.seconds) map[key] = change.seconds; else delete map[key];
+    if (Object.keys(map).length) next.restByExercise = map; else delete next.restByExercise;
+  }
+  await db.put('clients', next);
+  state.clients = await db.getAll('clients');
+  await afterChange(`Rest time changed: ${c.name}`, c.id);
+}
+
 async function startRestTimer(exercise, clientId) {
-  rest = startRest({ now: Date.now(), duration: restDefault, exercise, clientId });
+  rest = startRest({ now: Date.now(), duration: restFor(clientId, exercise), exercise, clientId });
   restMoreOpen = false;
   clearTimeout(restHideTimer);
   saveRest();
@@ -2604,7 +2635,9 @@ function drawRestPill() {
         <button data-action="rest-adjust" data-d="15" aria-label="15 seconds more">+15 s</button>
       </div>`}
       <div class="rest-choices">${REST_CHOICES.map((s) => `<button data-action="rest-length" data-s="${s}" class="${rest.duration === s ? 'on' : ''}">${s < 120 ? `${s}s` : `${s / 60} min`}</button>`).join('')}</div>
-      <p class="rest-note">These change this rest only; the next set starts at ${restLabel(restDefault)} (Settings → Default rest time). iPhone can’t alert you while the app is closed or the screen is locked; the timer still keeps time.</p>
+      ${rest.clientId && rest.exercise && rest.duration !== restFor(rest.clientId, rest.exercise)
+        ? `<button class="btn secondary block small rest-keep" data-action="rest-keep">Always ${restLabel(rest.duration)} for ${esc(rest.exercise)} (${esc(clientName(rest.clientId))})</button>` : ''}
+      <p class="rest-note">These change this rest only; the next set of ${esc(rest.exercise)} starts at ${restLabel(restFor(rest.clientId, rest.exercise))}. iPhone can’t alert you while the app is closed or the screen is locked; the timer still keeps time.</p>
     </div>` : ''}
     <div class="rest-main">
       <button class="rest-ring" data-action="rest-more" aria-expanded="${restMoreOpen}" aria-label="Rest timer options">
@@ -2977,13 +3010,28 @@ function pushSettingsHtml() {
     ${on ? '<button class="btn secondary block" data-action="rest-push-test">🔔 Send a test notification</button>' : ''}`;
 }
 
+let restCtx = { exercise: null }; // the exercise the rest settings were opened from (exercise screen)
+
 function restSettingsHtml() {
+  const c = selectedClient();
+  const ex = restCtx.exercise;
+  const seg = (label, action, current, inherit, extra = '') => `<div class="segmented wrap" role="group" aria-label="${esc(label)}">
+      <button data-action="${action}" data-s="0"${extra} class="${current == null ? 'on' : ''}">${esc(inherit)}</button>
+      ${REST_DEFAULT_CHOICES.map((s) => `<button data-action="${action}" data-s="${s}"${extra} class="${s === current ? 'on' : ''}">${restLabel(s)}</button>`).join('')}
+    </div>`;
+  const clientRest = c?.restDefault ?? null;
+  const exRest = c && ex ? (c.restByExercise?.[exerciseKey(ex)] ?? null) : null;
+  const layers = `${c && ex ? `<h3 class="rest-h">${esc(ex)} · ${esc(c.name)}</h3>
+      ${seg(`Rest for ${ex}`, 'set-rest-ex', exRest, `Same as ${c.name} (${restLabel(clientRest ?? restDefault)})`, ` data-name="${esc(ex)}"`)}` : ''}
+    ${c ? `<h3 class="rest-h">${esc(c.name)}’s default</h3>
+      ${seg(`${c.name}'s rest`, 'set-rest-client', clientRest, `App default (${restLabel(restDefault)})`)}` : ''}
+    <h3 class="rest-h">App default</h3>`;
   const sw = (key, label, hint) => `<div class="toggle-row"><span><strong>${label}</strong><span class="hint block">${hint}</span></span>
     <button class="switch${soundPrefs[key] ? ' on' : ''}" role="switch" aria-checked="${soundPrefs[key]}" aria-label="${label}" data-action="rest-pref" data-k="${key}"><span></span></button></div>`;
-  return `<div class="segmented wrap" role="group" aria-label="Default rest time">
+  return `${layers}<div class="segmented wrap" role="group" aria-label="Default rest time">
       ${REST_DEFAULT_CHOICES.map((s) => `<button data-action="set-rest-default" data-s="${s}" class="${s === restDefault ? 'on' : ''}">${restLabel(s)}</button>`).join('')}
     </div>
-    <p class="hint">The rest timer starts at this after every set, for every exercise. Tapping the timer lets you change only the current rest.</p>
+    <p class="hint">After a set, the timer uses the exercise’s own rest for that client if set, else the client’s default, else the app default. Tapping the timer changes only the current rest.</p>
     ${sw('sound', 'Timer sound', 'Beeps when the rest is over.')}
     ${sw('warn', '3-second warning', 'A short tick 3 seconds before the end.')}
     ${pushSettingsHtml()}
@@ -2992,7 +3040,8 @@ function restSettingsHtml() {
     <p class="hint" id="last-alert">${lastAlert ? `Last alert: ${esc(clockTime(lastAlert.at))} · ${esc(lastAlert.how)}` : ''}</p>`;
 }
 
-function openRestSettings() {
+function openRestSettings(exercise = null) {
+  restCtx = { exercise };
   closeOverlay();
   overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
     <div class="sheet" role="dialog" aria-modal="true" aria-label="Rest timer">
@@ -3154,7 +3203,27 @@ const actions = {
     toast(`Rest timer starts at ${restLabel(restDefault)}`);
     await refreshRestSettings();
   },
-  'rest-settings': () => openRestSettings(),
+  'rest-settings': (el) => openRestSettings(el.dataset.name || null),
+  'set-rest-ex': async (el) => {
+    const c = selectedClient(); if (!c) return;
+    const s = Number(el.dataset.s) || null;
+    await saveClientRest(c.id, { exercise: el.dataset.name, seconds: s });
+    toast(s ? `${el.dataset.name}: rest ${restLabel(s)} for ${c.name}` : `${el.dataset.name}: uses ${c.name}’s default`);
+    await refreshRestSettings();
+  },
+  'set-rest-client': async (el) => {
+    const c = selectedClient(); if (!c) return;
+    const s = Number(el.dataset.s) || null;
+    await saveClientRest(c.id, { client: s });
+    toast(s ? `${c.name}: rest ${restLabel(s)}` : `${c.name}: uses the app default`);
+    await refreshRestSettings();
+  },
+  'rest-keep': async () => {
+    if (!rest?.clientId) return;
+    await saveClientRest(rest.clientId, { exercise: rest.exercise, seconds: rest.duration });
+    toast(`${rest.exercise}: rest ${restLabel(rest.duration)} from now on`);
+    drawRestPill();
+  },
   'rest-pref': async (el) => { await setSoundPref(el.dataset.k, !soundPrefs[el.dataset.k]); await refreshRestSettings(); },
   'rest-test-sound': () => { playAlert(); },
   'rest-push': async () => { if (pushState.sub) await disablePush(); else await enablePush(); },

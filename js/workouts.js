@@ -508,3 +508,41 @@ export function setsSummaryLines(sets, unit, fmt = (n) => String(n)) {
   if (sets.length > 1 && sameW) return [`${sets[0].weight == null ? '' : `${fmt(sets[0].weight)} ${unit}: `}${sets.map((s) => r(s.reps)).join(', ')} rep`];
   return sets.map((s) => `${r(s.reps)} rep${w(s.weight)}`);
 }
+
+// ===================================================================
+// Saved workouts: when each was last done, and which one the client did last time
+// ===================================================================
+// A day counts as a workout if the session was logged through it (planId), or if at least half of
+// the workout's exercises were logged that day (older sessions don't say which workout they were).
+export function planHistory(plans, sessions, today) {
+  const days = new Map(); // date -> { keys, planIds }
+  for (const w of sessions) {
+    const d = days.get(w.date) || { keys: new Set(), planIds: new Set() };
+    for (const e of w.exercises) if (e.sets.length) d.keys.add(exerciseKey(e.name));
+    if (w.planId) d.planIds.add(w.planId);
+    days.set(w.date, d);
+  }
+  const dates = [...days.keys()].filter((dt) => days.get(dt).keys.size).sort().reverse(); // newest first
+  const match = (p, d) => {
+    if (d.planIds.has(p.id)) return Infinity;
+    const keys = [...new Set(p.exercises.map(exerciseKey))];
+    const n = keys.filter((k) => d.keys.has(k)).length;
+    return keys.length && n >= Math.max(1, Math.ceil(keys.length / 2)) ? n : 0;
+  };
+  const lastDone = new Map();
+  for (const p of plans) {
+    const date = dates.find((dt) => match(p, days.get(dt)) > 0);
+    if (date) lastDone.set(p.id, date);
+  }
+  const best = (date) => {
+    if (!date) return null;
+    let id = null; let top = 0;
+    for (const p of plans) { const m = match(p, days.get(date)); if (m > top) { top = m; id = p.id; } }
+    return id;
+  };
+  return {
+    lastDone,
+    todayId: best(dates.includes(today) ? today : null),
+    lastId: best(dates.find((dt) => dt < today)), // the last day before today
+  };
+}
