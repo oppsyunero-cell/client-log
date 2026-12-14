@@ -20,7 +20,7 @@ export function fmtNum(value, decimals = 2) {
 export function fmtWeight(value, from, to = from) {
   if (value == null) return '';
   const v = convert(value, from, to);
-  return `${fmtNum(v, from === to ? 2 : 1)} ${to}`;
+  return `${fmtNum(v, from === to ? 2 : 1)}\u00a0${to}`; // no-break space: "45 kg" never splits
 }
 
 // Reads what was typed into a number box. The WHOLE entry must be a number,

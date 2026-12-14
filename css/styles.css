@@ -654,3 +654,8 @@ html, body { overflow-x: clip; max-width: 100%; }
 /* Rest timer settings: one heading per level */
 .rest-h { margin: 16px 0 8px; font-size: 15px; font-weight: 600; color: var(--muted); }
 .rest-keep { margin: 6px 0; }
+
+/* Numbers stay with their units and brackets ("30 s", "(+4%)", "−940 kg") */
+.nowrap, .compare-now { white-space: nowrap; }
+/* "Same as Anna (60 s)" / "App default (60 s)": its own full row, one line of text */
+.segmented.wrap > .inherit { flex: 1 0 100%; display: block; }

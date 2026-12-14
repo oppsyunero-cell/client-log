@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.9.1';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
@@ -79,7 +79,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v30';
+const APP_BUILD = 'client-log-v31';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -773,12 +773,12 @@ async function viewSessions() {
 function fmtDuration(ms) {
   if (ms == null) return '--';
   const m = Math.round(ms / 60000);
-  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h\u00a0${String(m % 60).padStart(2, '0')}m`;
 }
 function fmtRestLong(ms) {
   if (ms == null) return '--';
   const sec = Math.round(ms / 1000);
-  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s`;
+  return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m\u00a0${String(sec % 60).padStart(2, '0')}s`;
 }
 
 // Mon–Sun strip for the week containing `date`; days with sets are marked, the shown day is boxed.
@@ -1736,9 +1736,9 @@ function changeHtml(ch, fmt) {
   if (ch.diff == null) return '<span class="chg same">—</span>';
   if (ch.dir === 'same') return '<span class="chg same">– No change</span>';
   const sign = ch.dir === 'up' ? '+' : '−';
-  const pct = ch.pct == null ? '' : ` (${sign}${Math.abs(ch.pct)}%)`;
-  return `<span class="chg ${ch.dir}"><span aria-hidden="true">${ch.dir === 'up' ? '▲' : '▼'}</span>
-    <span class="visually-hidden">${ch.dir === 'up' ? 'Up' : 'Down'}</span> ${sign}${esc(fmt(Math.abs(ch.diff)))}${pct}</span>`;
+  // Each piece stays whole ("▲ +1.6", "−940 kg", "(+4%)"); a line may only break between pieces.
+  const pct = ch.pct == null ? '' : ` <span class="nowrap">(${sign}${Math.abs(ch.pct)}%)</span>`;
+  return `<span class="chg ${ch.dir}"><span class="nowrap"><span aria-hidden="true">${ch.dir === 'up' ? '▲' : '▼'}</span><span class="visually-hidden">${ch.dir === 'up' ? 'Up' : 'Down'}</span>\u00a0${sign}${esc(fmt(Math.abs(ch.diff)))}</span>${pct}</span>`;
 }
 
 function compareCardHtml(cmp) {
@@ -2560,7 +2560,7 @@ async function setRestDefault(seconds) {
   await db.setMeta('restDefault', seconds);
 }
 
-const restLabel = (s) => (s < 120 ? `${s} s` : `${s / 60} min`);
+const restLabel = (s) => (s < 120 ? `${s}\u00a0s` : `${s / 60}\u00a0min`); // no-break space: "30 s" stays together
 
 // Rest length for a set: this exercise for this client, else this client's default, else the app's.
 function restFor(clientId, exercise) {
@@ -3016,7 +3016,7 @@ function restSettingsHtml() {
   const c = selectedClient();
   const ex = restCtx.exercise;
   const seg = (label, action, current, inherit, extra = '') => `<div class="segmented wrap" role="group" aria-label="${esc(label)}">
-      <button data-action="${action}" data-s="0"${extra} class="${current == null ? 'on' : ''}">${esc(inherit)}</button>
+      <button data-action="${action}" data-s="0"${extra} class="inherit${current == null ? ' on' : ''}">${esc(inherit).replace(/ \(/, ' <span class="nowrap">(') + (inherit.includes('(') ? '</span>' : '')}</button>
       ${REST_DEFAULT_CHOICES.map((s) => `<button data-action="${action}" data-s="${s}"${extra} class="${s === current ? 'on' : ''}">${restLabel(s)}</button>`).join('')}
     </div>`;
   const clientRest = c?.restDefault ?? null;

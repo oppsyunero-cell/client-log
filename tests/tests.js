@@ -105,8 +105,8 @@ const throughFile = (obj) => JSON.parse(JSON.stringify(obj));
 await test('Unit conversion: kg <-> lb', () => {
   assert(Math.abs(convert(100, 'kg', 'lb') - 220.462) < 0.01, '100 kg should be about 220.46 lb');
   assert(Math.abs(convert(convert(72.5, 'kg', 'lb'), 'lb', 'kg') - 72.5) < 1e-9, 'round trip should be exact');
-  assert(fmtWeight(102.5, 'kg') === '102.5 kg', 'same-unit formatting');
-  assert(fmtWeight(100, 'kg', 'lb') === '220.5 lb', 'converted formatting');
+  assert(fmtWeight(102.5, 'kg') === '102.5\u00a0kg', 'same-unit formatting');
+  assert(fmtWeight(100, 'kg', 'lb') === '220.5\u00a0lb', 'converted formatting');
 });
 
 await test('Dates: invalid calendar dates are rejected', () => {
