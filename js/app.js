@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.9.3';
+const APP_VERSION = '1.9.4';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
@@ -79,7 +79,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v33';
+const APP_BUILD = 'client-log-v34';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -2700,13 +2700,13 @@ function finishRest(now) {
 // an <audio> player unlocked on a tap, used if the main sound is still asleep at the end of a rest.
 const soundPrefs = { sound: true, warn: true }; // Settings → Rest timer sound (this phone only)
 let audioCtx = null;
-let backupPlayer = null; // HTMLAudioElement, unlocked on a tap
-let backupReady = false;
 let alertWavUrl = null;
 let lastAlert = null; // { at, how } shown in Rest timer settings
 
 function unlockSound() {
-  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* older iOS */ }
+  // "transient" = short alert sounds. "playback" (music) made iPhone show a Now Playing music bar
+  // that opened the wrong app when tapped.
+  try { if (navigator.audioSession) navigator.audioSession.type = 'transient'; } catch { /* older iOS */ }
   try {
     if (audioCtx && (audioCtx.state === 'closed' || audioCtx.state === 'interrupted')) {
       try { audioCtx.close(); } catch { /* already closed */ }
@@ -2721,14 +2721,8 @@ function unlockSound() {
     src.connect(audioCtx.destination);
     src.start(0);
   } catch { /* no sound on this device */ }
-  if (!backupReady) {
-    try {
-      if (!backupPlayer) { backupPlayer = new Audio(); backupPlayer.preload = 'auto'; }
-      backupPlayer.src = silentWavUrl();
-      const p = backupPlayer.play();
-      if (p) p.then(() => { backupPlayer.pause(); backupPlayer.src = alertWav(); backupPlayer.load(); backupReady = true; }).catch(() => {});
-    } catch { /* no <audio> */ }
-  }
+  // (No <audio> back-up player any more: on iPhone it created a Now Playing music bar.)
+  try { if ('mediaSession' in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none'; } } catch { /* ignore */ }
 }
 
 // The alert as a sound file (3 rising beeps, twice), made once, for the back-up player.
@@ -2808,14 +2802,6 @@ async function playAlert() {
       noteAlert('played');
       return;
     } catch { /* try the back-up */ }
-  }
-  if (backupReady && backupPlayer) {
-    try {
-      backupPlayer.currentTime = 0;
-      await backupPlayer.play();
-      noteAlert('played (back-up player)');
-      return;
-    } catch { /* blocked */ }
   }
   noteAlert(audioCtx ? `not played: iPhone kept the sound off (${audioCtx.state})` : 'not played: no tap since the app opened');
 }
