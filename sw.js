@@ -9,7 +9,7 @@
 // Bump APP_BUILD in js/app.js to the same name (a test checks they match).
 // This only affects the app's code. Client data lives in IndexedDB and is never touched here.
 
-const CACHE = 'client-log-v31';
+const CACHE = 'client-log-v32';
 const APP_FILES = [
   './',
   './index.html',
@@ -93,8 +93,12 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   event.waitUntil((async () => {
+    // Only Liftly's own windows. Other sites on oppsyunero-cell.github.io (e.g. another project)
+    // share this address, and bringing one of those forward sent taps to the wrong site.
+    const scope = self.registration.scope; // https://oppsyunero-cell.github.io/client-log/
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    for (const c of all) { if ('focus' in c) return c.focus(); }
-    return self.clients.openWindow('./');
+    const mine = all.find((c) => c.url.startsWith(scope) && 'focus' in c);
+    if (mine) return mine.focus();
+    return self.clients.openWindow(scope);
   })());
 });
