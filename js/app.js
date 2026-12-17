@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.9.2';
+const APP_VERSION = '1.9.3';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
@@ -79,7 +79,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v32';
+const APP_BUILD = 'client-log-v33';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
