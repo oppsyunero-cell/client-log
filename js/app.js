@@ -32,7 +32,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
@@ -80,7 +80,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v36';
+const APP_BUILD = 'client-log-v37';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -2127,10 +2127,13 @@ function sheetSame(form) {
 }
 
 // Reads and checks the two boxes. Returns { reps, weight } or null (message shown).
+// Adding a set: a box left empty means the grey number in it (the last set's). For no weight, type 0.
+// Editing a set: empty means empty.
 function readSheet(form) {
   const err = form.querySelector('#ss-error');
-  const reps = parseNumberInput(form.elements.reps.value, { whole: true });
-  const weight = parseNumberInput(form.elements.weight.value, { whole: false });
+  const typed = (k) => (form.dataset.mode === 'add' && !form.elements[k].value.trim() ? form.elements[k].placeholder : form.elements[k].value);
+  const reps = parseNumberInput(typed('reps'), { whole: true });
+  const weight = parseNumberInput(typed('weight'), { whole: false });
   const problems = [];
   if (!reps.ok) problems.push(`Reps: ${reps.error}`);
   if (!weight.ok) problems.push(`Weight: ${weight.error}`);
@@ -2169,7 +2172,9 @@ async function saveSetSheet(form) {
   const reopen = { mode, name, sessionId: form.dataset.session || null, ex: form.dataset.ex === '' ? null : Number(form.dataset.ex),
     idx: form.dataset.set === '' ? null : Number(form.dataset.set), values: { reps: form.elements.reps.value, weight: form.elements.weight.value, note: form.elements.note?.value || '' } };
   if (!(await confirmNotTypo(form, value))) { await openSetSheet(reopen); return; } // "Go back": keep what was typed
-  if (mode === 'add') await logNewSet(c, name, value);
+  // The message says what was saved, since some of it may not have been typed.
+  const what = [value.reps == null ? '' : value.weight ? value.reps : plural(value.reps, 'rep'), value.weight ? `${fmtNum(value.weight, 2)}\u00a0${state.unit}` : ''].filter(Boolean).join(' × ');
+  if (mode === 'add') await logNewSet(c, name, value, state.unit, `Set saved${what ? ` · ${what}` : ''}`);
   else await editSet(c, reopen, value);
 }
 
