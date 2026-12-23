@@ -8,7 +8,7 @@ import {
   takeAutoSnapshot, listAutoSnapshots, restoreAutoSnapshot, backupStatus, markBackedUp, ensureBaselineSnapshot,
 } from '../js/backup.js';
 import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
-import { isDateStr, relativeDate } from '../js/util.js';
+import { isDateStr, relativeDate, foldText } from '../js/util.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
@@ -1075,6 +1075,11 @@ await test('Set notes: saved with the set, kept in backups, a broken note is cau
   assert(!bad.ok && bad.errors.some((e) => e.includes('invalid note')), 'a too-long note is caught');
 });
 
+await test('Search ignores accents', () => {
+  assertEqual(['Hương', 'Diệp Anh', 'Đức', ' Chị Linh '].map(foldText), ['huong', 'diep anh', 'duc', 'chi linh'], 'Vietnamese names');
+  assert(foldText('Tăng cơ mông').includes(foldText('co mong')), 'part of a goal');
+});
+
 await test('Workouts: last done and which one was done last time', () => {
   const plans = [
     { id: 'A', name: 'Push', exercises: ['Bench', 'Shoulder press', 'Dips'] },
@@ -1090,6 +1095,11 @@ await test('Workouts: last done and which one was done last time', () => {
   const h2 = planHistory(plans, sessions.slice(0, 2), '2026-12-07');
   assertEqual([h2.todayId, h2.lastId], [null, 'B'], 'untagged: matched by exercises');
   assertEqual(planHistory(plans, [day('2026-12-06', ['Curl'])], '2026-12-07').lastId, null, 'no matching workout');
+  assertEqual([h.nextId, h2.nextId], [null, 'C'], 'next: none once one is done today; else the one after the last (Pull → Legs)');
+  assertEqual(planHistory(plans, [day('2026-12-05', ['Squat'], 'C')], '2026-12-07').nextId, 'A', 'after the last one: back to the first');
+  assertEqual(planHistory(plans, [], '2026-12-07').nextId, 'A', 'never trained: the first one');
+  assertEqual(planHistory(plans, [day('2026-12-03', ['Row'], 'B'), day('2026-12-06', ['Curl'])], '2026-12-07').nextId, 'C', 'a free day in between does not reset the order');
+  assertEqual(planHistory([{ id: 'E', name: 'Empty', exercises: [] }], [], '2026-12-07').nextId, null, 'an empty workout is never suggested');
 });
 
 await test('Backups keep set times; old backups without times still import', async () => {

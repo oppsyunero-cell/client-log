@@ -72,7 +72,7 @@ main {
   box-sizing: border-box;
   min-height: calc(100vh + 1px);
   min-height: calc(100lvh + 1px);
-  padding: calc(52px + env(safe-area-inset-top)) 16px calc(var(--dock-h) + 28px + env(safe-area-inset-bottom));
+  padding: calc(8px + env(safe-area-inset-top)) 16px calc(var(--dock-h) + 28px + env(safe-area-inset-bottom));
 }
 body.has-rest main, body.has-fab main { padding-bottom: calc(var(--dock-h) + 110px + env(safe-area-inset-bottom));
 }
@@ -376,11 +376,22 @@ body.has-rest .toast, body.has-fab .toast { bottom: calc(var(--dock-h) + 100px +
 .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .quick-grid .field { margin: 10px 0 4px; }
 .quick-set input { background: var(--card-2); }
-.compare-sub { color: var(--muted); font-size: 13px; margin: 2px 0 8px; }
+.compare-sub { color: var(--muted); font-size: 13px; font-weight: 400; white-space: nowrap; }
 .compare-row {
   display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline;
   padding: 9px 0; border-top: 0.5px solid var(--line);
 }
+.compare-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; font-size: 15px; }
+.compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 12px; margin-top: 12px; }
+.compare-cell { display: flex; gap: 10px; min-width: 0; }
+.compare-bar { flex: none; width: 6px; height: 42px; border-radius: 3px; background: var(--card-3); overflow: hidden; }
+.compare-bar rect { fill: var(--muted); }
+.compare-bar.full rect { fill: var(--pink); }
+.compare-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.compare-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 5px; }
+.compare-cell .compare-now { text-align: left; font-size: 18px; }
+.compare-cell .compare-label { font-size: 14px; font-weight: 400; }
+.compare-cell .chg { text-align: left; font-size: 13px; }
 .compare-label { color: var(--muted); font-size: 15px; font-weight: 500; }
 .compare-now { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
 .chg { min-width: 0; text-align: right; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -448,7 +459,7 @@ body.has-rest .toast, body.has-fab .toast { bottom: calc(var(--dock-h) + 100px +
 .swipe.show-repeat .swipe-repeat, .swipe.show-delete .swipe-delete { display: flex; }
 .swipe.armed .swipe-act { font-size: 17px; } /* past the full-swipe point: letting go does it */
 .swipe.armed.show-delete .swipe-delete { background: #ff2d20; }
-.swipe.armed.show-repeat .swipe-repeat { background: #34e05f; }
+.swipe.armed.show-repeat .swipe-repeat { background: #ff6aa6; }
 .toast.has-action { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 6px 6px 6px 18px; }
 .toast-undo { min-height: 36px; padding: 0 14px; border: 0; border-radius: 999px; background: #000; color: #fff; font: inherit; font-weight: 600; }
 .hset-meta { grid-column: 2 / 4; color: var(--muted); font-size: 13px; font-weight: 500; margin-top: 2px; }
@@ -522,8 +533,8 @@ body.ex-screen .toast { bottom: calc(225px + env(safe-area-inset-bottom) - var(-
 .xday { margin-top: 18px; }
 .xday-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 4px 8px; color: var(--muted);
   font-size: 20px; font-weight: 600; text-decoration: none; }
-.pr-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; background: var(--pink); color: #fff; font-size: 14px; font-weight: 600; }
-.pr-badge .trophy { width: 15px; height: 15px; }
+.pr-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 999px; background: var(--pink); color: #000; font-size: 14px; font-weight: 600; }
+.pr-badge .trophy { width: 15px; height: 15px; color: #000; } /* on pink: black, like every pink button */
 .xlist { margin: 0 -16px; background: var(--card); border-top: 0.5px solid var(--line); border-bottom: 0.5px solid var(--line); }
 .xempty { margin: 0; padding: 14px 16px; color: var(--muted); font-size: 15px; }
 .xlist .swipe { margin: 0; }
@@ -659,3 +670,46 @@ html, body { overflow-x: clip; max-width: 100%; }
 .nowrap, .compare-now { white-space: nowrap; }
 /* "Same as Anna (60 s)" / "App default (60 s)": its own full row, one line of text */
 .segmented.wrap > .inherit { flex: 1 0 100%; display: block; }
+
+/* =========================================================
+   v2.0: training first
+   ========================================================= */
+/* Titles share the top row with the gear (it used to have a row of its own) */
+.page-head, main > h1:first-child { padding-right: 56px; min-height: 44px; }
+main > h1:first-child { display: flex; align-items: center; margin: 0; }
+.page-head { align-items: center; }
+.page-head h1 { margin-top: 0; margin-bottom: 0; }
+.page-head .btn { margin-bottom: 0; }
+.page-head + .subtitle, main > h1:first-child + .subtitle { margin-top: 4px; }
+body.day-screen .navbar { grid-template-columns: minmax(44px, auto) minmax(0, 1fr) 44px; }
+
+/* Client and workout forms: the form's own buttons only */
+body.form-screen .client-bar { display: none; }
+
+/* A client who hasn't trained for two weeks */
+.row-side .date.late { color: var(--yellow); font-weight: 600; }
+.row-sub.one-line { -webkit-line-clamp: 1; font-variant-numeric: tabular-nums; }
+
+/* Coaching notes while training */
+.coach-note { display: flex; align-items: flex-start; gap: 8px; width: 100%; min-height: 44px; margin: 10px 0; padding: 11px 14px; border: 0; border-radius: 14px;
+  background: rgba(255, 217, 138, 0.12); color: var(--yellow); font: inherit; font-size: 15px; text-align: left; }
+.coach-note svg { flex: none; width: 20px; height: 20px; margin-top: 1px; }
+.coach-text { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.coach-note.open .coach-text { display: block; white-space: pre-wrap; }
+
+/* Today: the next workout, one tap away */
+.start-card { display: flex; align-items: center; gap: 12px; min-height: 72px; margin: 12px 0; padding: 14px 18px; border-radius: var(--radius);
+  background: var(--accent); color: #000; text-decoration: none; }
+.start-card:active { filter: brightness(0.9); }
+.start-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.start-title { font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+.start-sub { font-size: 15px; }
+.start-go { flex: none; font-size: 28px; line-height: 1; }
+.start-others { margin-bottom: 18px; }
+
+/* Set sheet: − / + big enough for a thumb */
+.set-sheet .stepper { height: 56px; }
+.set-sheet .stepper button { width: 48px; font-size: 26px; font-weight: 500; }
+.set-sheet .stepper input { background: transparent; font-size: 22px; font-weight: 600; }
+.set-sheet .field > label { display: block; margin-bottom: 6px; font-weight: 500; font-size: 15px; color: var(--muted); }
+.set-sheet .same-btn { margin: 8px 0 6px; padding: 4px 0; min-height: 44px; font-size: 15px; }

@@ -79,3 +79,8 @@ export function relativeDate(s, now = new Date()) {
   if (n < 60) return `${Math.floor(n / 7)}w ago`;
   return formatDateShort(s);
 }
+
+// Lower case without accents, for searching: "huong" finds "Hương", "diep" finds "Diệp", "duc" finds "Đức".
+export function foldText(s) {
+  return String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').trim();
+}

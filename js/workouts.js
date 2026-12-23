@@ -540,9 +540,16 @@ export function planHistory(plans, sessions, today) {
     for (const p of plans) { const m = match(p, days.get(date)); if (m > top) { top = m; id = p.id; } }
     return id;
   };
-  return {
-    lastDone,
-    todayId: best(dates.includes(today) ? today : null),
-    lastId: best(dates.find((dt) => dt < today)), // the last day before today
-  };
+  const todayId = best(dates.includes(today) ? today : null);
+  const lastId = best(dates.find((dt) => dt < today)); // the last day before today
+  // Next = the one after the last one done, in the list's order (FB 1 → FB 2 → FB 1). If the last day
+  // wasn't a saved workout: after the most recent one that was. Nothing if one was already done today.
+  let nextId = null;
+  const usable = plans.filter((p) => p.exercises.length);
+  if (!todayId && usable.length) {
+    const recent = lastId ?? [...lastDone.entries()].sort((a, b) => (a[1] < b[1] ? 1 : -1))[0]?.[0];
+    const i = usable.findIndex((p) => p.id === recent);
+    nextId = usable[(i + 1) % usable.length].id; // never done any: the first one
+  }
+  return { lastDone, todayId, lastId, nextId };
 }

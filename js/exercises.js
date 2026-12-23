@@ -60,7 +60,7 @@ const ALIASES = { db: 'dumbbell', bb: 'barbell', kb: 'kettlebell', ohp: 'overhea
 
 // Lowercase, no accents or punctuation, so "triceps" ≈ "tricep" and "Pull-up" ≈ "pull up".
 export function normalizeName(s) {
-  return String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’'`]/g, '')
+  return String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/[’'`]/g, '')
     .replace(/[^a-z0-9]+/g, ' ').trim().replace(/\btriceps\b/g, 'tricep').replace(/\bpullup\b/g, 'pull up')
     .replace(/\bpushup\b/g, 'push up').replace(/\bchinup\b/g, 'chin up');
 }

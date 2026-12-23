@@ -17,7 +17,7 @@ import {
 } from './backup.js';
 import {
   esc, newId, todayStr, isDateStr, formatDate, formatDateShort, formatDateTime,
-  relativeDate, addDays, parseDate,
+  relativeDate, addDays, parseDate, daysSinceDate, foldText,
 } from './util.js';
 import { UNITS, convert, fmtNum, fmtWeight, weightStep, parseNumberInput } from './units.js';
 import {
@@ -31,7 +31,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '1.9.4';
+const APP_VERSION = '2.0.0';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
@@ -79,7 +79,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v34';
+const APP_BUILD = 'client-log-v35';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -432,6 +432,8 @@ async function render() {
   main.innerHTML = html;
   document.body.classList.toggle('ex-screen', screen === 'ex-screen'); // exercise screen: no client bar or gear
   document.body.classList.toggle('day-screen', screen === 'day-screen');
+  // Client and workout forms: hide the client bar, so nothing competes with the form's own buttons.
+  document.body.classList.toggle('form-screen', (parts[0] === 'client' || parts[0] === 'plan') && (parts[1] === 'new' || parts[2] === 'edit'));
   document.querySelectorAll('[data-tab]').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   if (location.hash !== lastHash) { window.scrollTo(0, 0); prevHash = lastHash; }
   lastHash = location.hash;
@@ -551,7 +553,14 @@ function latestByClient(records) {
 
 async function viewClients() {
   const [workouts, bodyweights] = await Promise.all([db.getAll('workouts'), db.getAll('bodyweights')]);
-  clientSummaries = { lastWorkout: latestByClient(workouts), lastBody: latestByClient(bodyweights) };
+  const month = todayStr().slice(0, 7);
+  const monthDays = new Map(); // client → days trained this month
+  for (const w of workouts) {
+    if (!w.date.startsWith(month) || !w.exercises.some((e) => e.sets.length)) continue;
+    if (!monthDays.has(w.clientId)) monthDays.set(w.clientId, new Set());
+    monthDays.get(w.clientId).add(w.date);
+  }
+  clientSummaries = { lastWorkout: latestByClient(workouts), lastBody: latestByClient(bodyweights), monthDays };
   if (!state.clients.length) {
     return storageWarnings() + `<div class="empty"><h1>Welcome</h1>
       <p>No clients yet. Add your first client to start logging their sessions and body weight.</p>
@@ -565,8 +574,8 @@ async function viewClients() {
 }
 
 function clientListHtml() {
-  const q = state.search.trim().toLowerCase();
-  const matches = (c) => !q || c.name.toLowerCase().includes(q) || (c.goal || '').toLowerCase().includes(q);
+  const q = foldText(state.search); // accents don't matter: "huong" finds "Hương"
+  const matches = (c) => !q || foldText(c.name).includes(q) || foldText(c.goal).includes(q);
   const byName = (a, b) => a.name.localeCompare(b.name);
   const active = state.clients.filter((c) => !c.archived && matches(c)).sort(byName);
   const archived = state.clients.filter((c) => c.archived && matches(c)).sort(byName);
@@ -580,25 +589,30 @@ function clientListHtml() {
   return html;
 }
 
-// One client as a list row: name (green dot if selected) + goal and body weight,
-// with the last session's relative date on the right.
+const LATE_DAYS = 14; // no session for this long: the date is highlighted
+
+// One client as a list row: name (pink dot if selected) + goal, body weight and sessions this month,
+// with the last session's relative date on the right (highlighted after two weeks away).
 function clientRow(c) {
   const w = clientSummaries.lastWorkout.get(c.id);
   const b = clientSummaries.lastBody.get(c.id);
+  const monthDays = clientSummaries.monthDays?.get(c.id)?.size || 0;
   const selected = c.id === state.selectedId;
   const sub = [
     c.goal ? esc(c.goal) : '',
-    b ? `Body weight: ${esc(fmtWeight(b.weight, b.unit, state.unit))}` : '',
-  ].filter(Boolean).join(' · ') || 'No body weight yet';
+    b ? esc(fmtWeight(b.weight, b.unit, state.unit)) : '',
+    monthDays ? `${plural(monthDays, 'session')} in ${new Date().toLocaleDateString('en-GB', { month: 'short' })}`.replace(/ /g, '\u00a0') : '', // stays on one line
+  ].filter(Boolean).join(' · ');
+  const late = w && !c.archived && daysSinceDate(w.date) >= LATE_DAYS;
   // Swipe left: red Delete (asks before deleting). See "Swipe on set rows".
   return `<div class="swipe client-swipe" data-swipe="left" data-id="${esc(c.id)}">
     <button class="swipe-act swipe-delete" data-action="client-swipe-delete" data-id="${esc(c.id)}" tabindex="-1">Delete</button>
     <a class="row swipe-front" href="#/client/${encodeURIComponent(c.id)}"${selected ? ' aria-current="true"' : ''}>
     <div class="row-main">
       <div class="row-title">${selected ? '<span class="dot" title="Selected"></span>' : ''}${esc(c.name)}${c.archived ? '<span class="badge grey">Archived</span>' : ''}</div>
-      <div class="row-sub">${sub}</div>
+      ${sub ? `<div class="row-sub">${sub}</div>` : ''}
     </div>
-    <div class="row-side"><span class="date">${w ? esc(relativeDate(w.date)) : 'No sessions'}</span></div>
+    <div class="row-side"><span class="date${late ? ' late' : ''}">${w ? esc(relativeDate(w.date)) : 'No sessions'}</span></div>
     <span class="chev" aria-hidden="true">›</span>
   </a></div>`;
 }
@@ -813,7 +827,7 @@ async function viewDay(date) {
   const stat = (label, value, cls, href) => `<${href ? `a href="${href}"` : 'div'} class="tstat">
       <span class="tstat-l">${label}${href ? ' <span aria-hidden="true">›</span>' : ''}</span>
       <span class="tstat-v ${cls}">${value}</span></${href ? 'a' : 'div'}>`;
-  const statsHtml = `<section class="card tstats" aria-label="Day summary">
+  const statsHtml = !sum.sets ? '' : `<section class="card tstats" aria-label="Day summary">
       ${stat('Sets', sum.sets, 'c-pink')}
       ${stat('Repetitions', sum.reps, '')}
       ${stat('Exercises', sum.exercises, '')}
@@ -830,28 +844,71 @@ async function viewDay(date) {
       </a>`).join('')}</div>` : '';
   const notes = day ? day.sessions.filter((w) => w.note).map((w) => `<p class="pre small">${esc(w.note)}</p>`).join('') : '';
   const known = loggedExercises(sessions).map((x) => x.name);
+  const startHtml = isToday ? startWorkoutHtml(plans, sessions, today, st) : '';
+  const startFirst = !sum.sets || !!st?.live; // nothing logged yet, or mid-session: the next step comes first
   const html = `<header class="navbar">
-      <span class="nav-spacer"></span>
+      ${isToday ? '<span class="nav-spacer"></span>' : '<a class="nav-next" href="#/today">Today</a>'}
       <div class="nav-title"><h1 class="nav-name">${isToday ? 'Today' : esc(formatDate(date))}</h1><div class="nav-sub">${esc(c.name)}${isToday ? ` · ${esc(formatDate(date))}` : ''}</div></div>
-      ${isToday ? '<span class="nav-spacer"></span>' : `<a class="nav-next" href="#/today">Today</a>`}
+      <span class="nav-spacer"></span>
     </header>
     ${dayWeekHtml(date, trained, today)}
     ${await draftNotices(c.id)}
+    ${isToday ? coachNoteHtml(c) : ''}
+    ${startFirst ? startHtml : ''}
     ${statsHtml}
     ${st?.live ? `<button class="btn primary block end-btn" data-action="end-session"><span class="live-dot" aria-hidden="true"></span>End session</button>
       <p class="hint center">Session running since ${esc(clockTime(st.startedAt))}. It also ends by itself after an hour with no sets.</p>` : ''}
     ${sum.endedAt != null && !st?.live ? `<p class="hint center">Session ended at ${esc(clockTime(sum.endedAt))}.${isToday ? ' Log another set to carry it on.' : ''}</p>` : ''}
-    ${detailsHtml || `<p class="muted center">${isToday ? 'Nothing logged yet today.' : 'Nothing logged on this day.'}</p>`}
+    ${detailsHtml || (isToday ? '' : '<p class="muted center">Nothing logged on this day.</p>')}
     ${notes ? `<div class="card"><p class="small muted no-margin">Notes</p>${notes}</div>` : ''}
     ${isToday ? `
-      ${plans.length ? `<h2>Start a workout</h2><div class="suggestions">${plans.map((p) => `<a class="suggest" href="#/plan/${encodeURIComponent(p.id)}/ex/0">${esc(p.name)}</a>`).join('')}</div>` : ''}
-      <h2>Log an exercise</h2>
+      ${startFirst ? '' : startHtml}
+      <h2>${sum.sets || plans.length ? 'Or log one exercise' : 'Log an exercise'}</h2>
       <input type="search" id="day-search" class="search" placeholder="Search or type a new exercise" autocomplete="off" autocapitalize="words" maxlength="80" aria-label="Exercise">
       <div id="day-suggestions">${daySuggestionsHtml(known, '')}</div>` : ''}
     ${day ? `<p class="hint">To change the date or note, or fix many sets at once:
       ${day.sessions.map((w, i) => `<a href="#/session/${encodeURIComponent(w.id)}">Edit session${day.sessions.length > 1 ? ` ${i + 1}` : ''}</a>`).join(' · ')}</p>` : ''}
     <a class="btn ghost block" href="#/sessions">All sessions</a>`;
   return { html, after: () => { dayKnown = known; }, screen: 'day-screen' };
+}
+
+// Where a workout picks up: its first exercise without a set today. { index, name, done } (done = sets in all).
+function planResume(plan, sessions, today) {
+  const left = plan.exercises.findIndex((name) => !exerciseSets(sessions, name, today).length);
+  return { index: left < 0 ? 0 : left, name: plan.exercises[left < 0 ? 0 : left], started: plan.exercises.some((name) => exerciseSets(sessions, name, today).length), done: left < 0 };
+}
+
+// Today: one big button for the workout that comes next (or the one under way), the others as small ones.
+function startWorkoutHtml(plans, sessions, today, st) {
+  const usable = plans.filter((p) => p.exercises.length);
+  if (!usable.length) return '';
+  const hist = planHistory(usable, sessions, today);
+  const link = (p, i) => `#/plan/${encodeURIComponent(p.id)}/ex/${i}`;
+  const now = st?.live ? usable.find((p) => p.id === hist.todayId) : null;
+  const main = now || usable.find((p) => p.id === hist.nextId);
+  let html = '';
+  if (main) {
+    const r = planResume(main, sessions, today);
+    if (!(now && r.done)) {
+      const last = hist.lastDone.get(main.id);
+      html += `<a class="start-card" href="${link(main, r.index)}">
+          <span class="start-main"><span class="start-title">${now ? 'Continue' : 'Start'} ${esc(main.name)}</span>
+          <span class="start-sub">${now ? `Next: ${esc(r.name)}` : `${plural(main.exercises.length, 'exercise')} · ${last ? `last done ${esc(relativeDate(last))}` : 'not done yet'}`}</span></span>
+          <span class="start-go" aria-hidden="true">›</span></a>`;
+    }
+  }
+  const others = usable.filter((p) => p !== main);
+  if (others.length && !now && !main) html += '<h2>Start another workout</h2>';
+  if (others.length && !now) html += `<div class="suggestions start-others">${others.map((p) => `<a class="suggest" href="${link(p, 0)}">${esc(p.name)}</a>`).join('')}</div>`;
+  return html;
+}
+
+// Coaching notes (injuries, limits) where they matter: while training. Two lines; tap to read it all.
+function coachNoteHtml(c) {
+  if (!c?.notes?.trim()) return '';
+  return `<button class="coach-note" data-action="toggle-note" aria-expanded="false" aria-label="Coaching notes for ${esc(c.name)}: ${esc(c.notes)}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5M12 16.5v.01"/><circle cx="12" cy="12" r="9"/></svg>
+    <span class="coach-text">${esc(c.notes.trim())}</span></button>`;
 }
 
 let dayKnown = [];
@@ -1392,6 +1449,9 @@ async function viewProgress(tab) {
         body += `<div class="notice">Change since first entry (${esc(formatDateShort(first.date))}):
           <strong>${r === 0 ? 'no change' : `${r > 0 ? '+' : '−'}${fmtNum(Math.abs(r), 1)} ${state.unit}`}</strong></div>`;
       }
+      if (entries.length >= 2) {
+        body += lineChartHtml('Body weight', entries.slice(0, 30).reverse().map((b) => ({ date: b.date, value: Math.round(convert(b.weight, b.unit, state.unit) * 10) / 10 })), (v) => `${fmtNum(v, 1)}\u00a0${state.unit}`);
+      }
       body += bodyWeightList(entries);
     }
     return head + body;
@@ -1419,7 +1479,7 @@ async function viewPlans() {
   const [plans, sessions] = await Promise.all([clientPlans(c.id), db.getByClient('workouts', c.id)]);
   const exerciseCount = loggedExercises(sessions).length;
   const hist = planHistory(plans, sessions, todayStr());
-  const tag = (p) => (p.id === hist.todayId ? '<span class="badge">Today</span>' : p.id === hist.lastId ? '<span class="badge">Last time</span>' : '');
+  const tag = (p) => (p.id === hist.todayId ? '<span class="badge">Today</span>' : p.id === hist.lastId ? '<span class="badge grey">Last time</span>' : p.id === hist.nextId ? '<span class="badge">Next</span>' : '');
   const sub = (p) => [plural(p.exercises.length, 'exercise'), hist.lastDone.has(p.id) ? `last done ${relativeDate(hist.lastDone.get(p.id))}` : 'not done yet'].join(' · ');
   const reorder = state.reorderPlans && plans.length > 1;
   const rows = plans.map((p, i) => reorder
@@ -1487,19 +1547,25 @@ async function viewPlan(id) {
   const rows = plan.exercises.map((name, i) => {
     const todaySets = exerciseSets(sessions, name, today).length;
     const last = lastDone(sessions, name);
+    const lastSets = !todaySets && last ? exerciseSets(sessions, name, last).map((it) => ({ reps: it.set.reps, weight: !it.set.weight ? null : convert(it.set.weight, it.unit, state.unit) })) : []; // 0 kg = body weight only: no "0 kg"
+    const lastLine = setsSummaryLines(lastSets, state.unit, (n) => fmtNum(n, 2)).join(' · ');
     const side = todaySets ? `<span class="date done">Today · ${plural(todaySets, 'set')}</span>`
       : `<span class="date${last ? '' : ' never'}">${last ? esc(relativeDate(last)) : 'Never'}</span>`;
     return `<a class="row" href="#/plan/${encodeURIComponent(plan.id)}/ex/${i}">
-      <div class="row-main"><div class="row-title">${esc(name)}</div></div>
+      <div class="row-main"><div class="row-title">${esc(name)}</div>${lastLine ? `<div class="row-sub one-line">${esc(lastLine)}</div>` : ''}</div>
       <div class="row-side">${side}</div>
       <span class="chev" aria-hidden="true">›</span>
     </a>`;
   }).join('');
+  const r = planResume(plan, sessions, today);
+  const startBtn = r.started && r.done
+    ? '<a class="btn primary block" href="#/today">All exercises done · See today</a>'
+    : `<a class="btn primary block" href="#/plan/${encodeURIComponent(plan.id)}/ex/${r.index}">${r.started ? `Continue: ${esc(r.name)}` : 'Start this workout'}</a>`;
   return `<div class="page-head"><h1>${esc(plan.name)}</h1>
       <a class="btn small secondary" href="#/plan/${encodeURIComponent(plan.id)}/edit">Edit</a></div>
     <p class="subtitle">For ${esc(c.name)} · ${plural(plan.exercises.length, 'exercise')}</p>
     ${plan.exercises.length
-      ? `<a class="btn primary block" href="#/plan/${encodeURIComponent(plan.id)}/ex/0">Start this workout</a>
+      ? `${coachNoteHtml(c)}${startBtn}
          <div class="list">${rows}</div>`
       : `<p class="muted">This workout has no exercises yet.</p>
          <a class="btn primary block" href="#/plan/${encodeURIComponent(plan.id)}/edit">Add exercises</a>`}
@@ -1725,13 +1791,13 @@ async function viewAllExercises() {
   return `<h1>All exercises</h1>
     <p class="subtitle">Everything ${esc(c.name)} has logged</p>
     ${list.length ? exerciseListHtml(list)
-      : `<div class="empty"><p>No exercises logged for ${esc(c.name)} yet.</p><p>Tap <strong>Log Session</strong> below to start.</p></div>`}
+      : `<div class="empty"><p>No exercises logged for ${esc(c.name)} yet.</p><p>Tap <strong>Today</strong> below to start.</p></div>`}
     <a class="btn ghost block" href="#/workouts">Back to workouts</a>`;
 }
 
 // ---------- Compared to previous (shared) ----------
 
-// "▲ +2 (+20%)": green up = better, red down = worse, grey = no change.
+// "▲ +2 (+20%)": pink up = better, grey down = less, grey = no change.
 function changeHtml(ch, fmt) {
   if (ch.diff == null) return '<span class="chg same">—</span>';
   if (ch.dir === 'same') return '<span class="chg same">– No change</span>';
@@ -1741,7 +1807,10 @@ function changeHtml(ch, fmt) {
   return `<span class="chg ${ch.dir}"><span class="nowrap"><span aria-hidden="true">${ch.dir === 'up' ? '▲' : '▼'}</span><span class="visually-hidden">${ch.dir === 'up' ? 'Up' : 'Down'}</span>\u00a0${sign}${esc(fmt(Math.abs(ch.diff)))}</span>${pct}</span>`;
 }
 
-function compareCardHtml(cmp) {
+// Two by two, so today's sets stay on screen. The bar fills up toward last time's number
+// (full = matched or beaten), which is what matters halfway through an exercise.
+// Drawn as SVG: the page's security rules (CSP) block inline style="…".
+function compareCardHtml(cmp, today) {
   const u = state.unit;
   const whole = (v) => Math.round(v).toLocaleString('en-GB');
   const rows = [
@@ -1750,14 +1819,14 @@ function compareCardHtml(cmp) {
     ['Volume', cmp.volume, (v) => `${whole(v)} ${u}`],
     [`${u} per rep`, cmp.perRep, (v) => fmtNum(v, 1)],
   ];
+  const fill = (ch) => (ch.now == null || !ch.before ? 0 : Math.max(4, Math.min(100, Math.round((ch.now / ch.before) * 100))));
   return `<div class="card compare">
-    <div class="compare-head">Compared to previous</div>
-    <div class="compare-sub">${esc(formatDateShort(cmp.latestDate))} vs ${esc(formatDateShort(cmp.previousDate))}</div>
-    ${rows.map(([label, ch, fmt]) => `<div class="compare-row">
-      <span class="compare-label">${esc(label)}</span>
-      <span class="compare-now">${ch.now == null ? '—' : esc(fmt(ch.now))}</span>
-      ${changeHtml(ch, fmt)}
-    </div>`).join('')}
+    <div class="compare-head">Compared to previous <span class="compare-sub">${cmp.latestDate === today ? 'today' : esc(formatDateShort(cmp.latestDate))} vs ${esc(formatDateShort(cmp.previousDate))}</span></div>
+    <div class="compare-grid">${rows.map(([label, ch, fmt]) => `<div class="compare-cell">
+      <svg class="compare-bar${fill(ch) >= 100 ? ' full' : ''}" viewBox="0 0 6 100" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="${100 - fill(ch)}" width="6" height="${fill(ch)}"/></svg>
+      <span class="compare-text"><span class="compare-line"><span class="compare-now">${ch.now == null ? '—' : esc(fmt(ch.now))}</span> <span class="compare-label">${esc(label)}</span></span>
+      ${changeHtml(ch, fmt)}</span>
+    </div>`).join('')}</div>
   </div>`;
 }
 
@@ -1808,7 +1877,9 @@ function exerciseDisplayName(sessions, rawName) {
 }
 
 // Which tab of the exercise screen is open (Sets / Chart / Records). Back to Sets for a new exercise.
-let exTab = { name: '', tab: 'sets' };
+// Only the latest days are drawn at first; "Show older days" adds more (long histories stay fast).
+const DAYS_SHOWN = 8;
+let exTab = { name: '', tab: 'sets', days: DAYS_SHOWN };
 
 const ICONS = {
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -1843,9 +1914,11 @@ function setsTabHtml(c, sessions, name, today, rec) {
       <div class="xlist">${items.length ? setListHtml(items, name, rec.prSets) : `<p class="xempty">${empty}</p>`}</div>
     </section>`;
   // "Compared to previous" first, then today's sets, then earlier days.
-  return `${cmp ? compareCardHtml(cmp) : ''}
+  const shown = earlierDates.slice(0, exTab.days);
+  return `${cmp ? compareCardHtml(cmp, today) : ''}
     ${dayBlock(today, exerciseSets(sessions, name, today), 'No sets yet today. Tap <strong>+</strong> to log one.')}
-    ${earlierDates.map((date) => dayBlock(date, exerciseSets(sessions, name, date), 'No sets recorded')).join('')}
+    ${shown.map((date) => dayBlock(date, exerciseSets(sessions, name, date), 'No sets recorded')).join('')}
+    ${earlierDates.length > shown.length ? `<button class="btn ghost block" data-action="more-days">Show older days (${earlierDates.length - shown.length})</button>` : ''}
     ${!todayItems.length && !earlierDates.length ? `<p class="muted small center">${esc(c.name)} hasn’t logged this exercise yet.</p>` : ''}`;
 }
 
@@ -1857,7 +1930,10 @@ function lineChartHtml(title, points, fmt) {
   const vals = pts.map((p) => p.value);
   let lo = Math.min(...vals); let hi = Math.max(...vals);
   if (lo === hi) { lo -= 1; hi += 1; }
-  const x = (i) => P + (i * (W - 2 * P)) / (pts.length - 1);
+  // Spaced by real time, so a two-week gap looks like one.
+  const t = pts.map((p) => parseDate(p.date).getTime());
+  const span = t[t.length - 1] - t[0];
+  const x = (i) => P + ((span ? (t[i] - t[0]) / span : i / (pts.length - 1)) * (W - 2 * P));
   const y = (v) => H - P - ((v - lo) * (H - 2 * P)) / (hi - lo);
   const line = pts.map((p, i) => `${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(' ');
   const last = pts[pts.length - 1];
@@ -1889,7 +1965,7 @@ function recordsTabHtml(rec) {
     ${row('Best set (reps × weight)', rec.best.setVolume, (r) => `${r.reps} × ${fmtNum(r.weight, 2)} ${u}`)}
     ${row('Best day volume', rec.best.dayVolume, (r) => `${Math.round(r.value).toLocaleString('en-GB')} ${u}`)}
   </section>
-  <p class="hint">${TROPHY} marks a set that beat every earlier set (heavier, or more reps × weight). A gold “Volume” badge marks a day with the most total volume so far.</p>`;
+  <p class="hint">${TROPHY} marks a set that beat every earlier set (heavier, or more reps × weight). A “Volume” badge marks a day with the most total volume so far.</p>`;
 }
 
 async function viewExercise(rawName, ctx = null) {
@@ -1899,7 +1975,7 @@ async function viewExercise(rawName, ctx = null) {
   const sessions = await db.getByClient('workouts', c.id);
   const name = exerciseDisplayName(sessions, rawName);
   if (!name) return notFound('exercise');
-  if (exTab.name !== exerciseKey(name)) exTab = { name: exerciseKey(name), tab: 'sets' };
+  if (exTab.name !== exerciseKey(name)) exTab = { name: exerciseKey(name), tab: 'sets', days: DAYS_SHOWN };
   const today = todayStr();
   const rec = exerciseRecords(sessions, name, state.unit, today);
 
@@ -1917,6 +1993,7 @@ async function viewExercise(rawName, ctx = null) {
       ${ctx ? `<a class="nav-next" href="${nextHref}">${last ? 'Finish' : 'Next ›'}</a>` : '<span class="nav-spacer"></span>'}
     </header>
     ${exTabsHtml(exTab.tab, name)}
+    ${exTab.tab === 'sets' ? coachNoteHtml(c) : ''}
     <div class="ex-body">${body}</div>`;
   return { html, after: () => { if (exTab.tab === 'sets') showFab(name); }, screen: 'ex-screen' }; // + only on the Sets tab
 }
@@ -1982,14 +2059,18 @@ async function openSetSheet({ mode, name, sessionId = null, ex = null, idx = nul
       <div class="row-between"><h2 class="no-margin">${mode === 'add' ? esc(name) : `Edit set · ${esc(name)}`}</h2>
         <button type="button" class="btn ghost small" data-action="close-overlay">Cancel</button></div>
       <div class="quick-grid">
-        <label class="field"><span>Reps</span>
-          <input type="text" inputmode="numeric" name="reps" id="ss-reps" value="${esc(v.reps)}" placeholder="${mode === 'add' ? esc(numText(prev?.reps)) : ''}" autocomplete="off"></label>
-        <label class="field"><span>Weight (${unit}) <span class="hint">optional</span></span>
-          <input type="text" inputmode="decimal" name="weight" id="ss-weight" value="${esc(v.weight)}" placeholder="${mode === 'add' ? esc(numText(prev?.weight)) : ''}" autocomplete="off"></label>
+        <div class="field"><label for="ss-reps">Reps</label><div class="stepper">
+          <button type="button" data-action="sheet-step" data-k="reps" data-d="-1" aria-label="Less reps">−</button>
+          <input type="text" inputmode="numeric" name="reps" id="ss-reps" value="${esc(v.reps)}" placeholder="${mode === 'add' ? esc(numText(prev?.reps)) : ''}" autocomplete="off">
+          <button type="button" data-action="sheet-step" data-k="reps" data-d="1" aria-label="More reps">+</button></div></div>
+        <div class="field"><label for="ss-weight">Weight (${unit})</label><div class="stepper">
+          <button type="button" data-action="sheet-step" data-k="weight" data-d="-1" aria-label="Less weight">−</button>
+          <input type="text" inputmode="decimal" name="weight" id="ss-weight" value="${esc(v.weight)}" placeholder="${mode === 'add' ? esc(numText(prev?.weight)) : ''}" autocomplete="off">
+          <button type="button" data-action="sheet-step" data-k="weight" data-d="1" aria-label="More weight">+</button></div></div>
       </div>
       <label class="field note-field"><span>Note <span class="hint">optional</span></span>
         <input type="text" name="note" id="ss-note" value="${esc(v.note || '')}" maxlength="${SET_NOTE_MAX}" placeholder="e.g. slow tempo, left knee sore" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"></label>
-      ${mode === 'add' && prev ? '<button type="button" class="same-btn" data-action="sheet-same">↺ Same as last time</button>' : ''}
+      ${mode === 'add' && prev ? `<button type="button" class="same-btn" data-action="sheet-same">↺ Same as last set: ${esc([prev.reps ?? '—', prev.weight ? `${fmtNum(prev.weight, 2)}\u00a0${unit}` : ''].filter(Boolean).join(' × '))}${prev.weight ? '' : ' reps'}</button>` : ''}
       <div class="field-error" id="ss-error" aria-live="polite"></div>
       <button type="submit" class="btn primary block">${mode === 'add' ? 'Save set' : 'Save changes'}</button>
       ${mode === 'edit' ? '<button type="button" class="btn danger-outline block" data-action="delete-set">Delete set</button>' : ''}
@@ -2002,6 +2083,23 @@ async function openSetSheet({ mode, name, sessionId = null, ex = null, idx = nul
 // One line of text: spaces tidied, at most SET_NOTE_MAX characters.
 function cleanNote(text) {
   return String(text || '').replace(/\s+/g, ' ').trim().slice(0, SET_NOTE_MAX);
+}
+
+// − / + in the set sheet: from the number typed, or from the grey hint if the box is empty.
+function sheetStep(el) {
+  const form = el.closest('form');
+  const k = el.dataset.k;
+  const input = form.elements[k];
+  const typed = parseNumberInput(input.value, { whole: k === 'reps' });
+  const hint = parseNumberInput(input.placeholder, { whole: k === 'reps' });
+  const start = (typed.ok ? typed.value : null) ?? (hint.ok ? hint.value : null) ?? 0;
+  const step = k === 'reps' ? 1 : weightStep(form.dataset.unit);
+  const next = Math.max(k === 'reps' ? 1 : 0, Math.round((start + Number(el.dataset.d) * step) * 100) / 100);
+  input.value = numText(next);
+  input.removeAttribute('aria-invalid');
+  // Stepping one box keeps the other one's hint too: "last set, but 2.5 kg heavier" is one tap.
+  const other = form.elements[k === 'reps' ? 'weight' : 'reps'];
+  if (!other.value && other.placeholder) other.value = other.placeholder;
 }
 
 function sheetSame(form) {
@@ -3262,6 +3360,9 @@ const actions = {
   // Exercise history
   'add-set-open': (el) => openSetSheet({ mode: 'add', name: el.dataset.name }),
   'repeat-last': (el) => repeatLastSet(el.dataset.name),
+  'more-days': async () => { exTab.days += 20; await render(); },
+  'toggle-note': (el) => { const open = el.classList.toggle('open'); el.setAttribute('aria-expanded', String(open)); },
+  'sheet-step': (el) => sheetStep(el),
   'ex-tab': async (el) => { exTab.tab = el.dataset.t; await render(); },
   'nav-back': (el) => {
     // Back to wherever the exercise was opened from; the link's own address if there's no history.
