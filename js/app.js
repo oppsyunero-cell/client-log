@@ -19,6 +19,7 @@ import {
   esc, newId, todayStr, isDateStr, formatDate, formatDateShort, formatDateTime,
   relativeDate, addDays, parseDate, daysSinceDate, foldText,
 } from './util.js';
+import { CloudError, makeCode, readCode, cloudReady, saveCopy, listCopies, openCopy, deleteCopies } from './cloud.js';
 import { UNITS, convert, fmtNum, fmtWeight, weightStep, parseNumberInput } from './units.js';
 import {
   REST_DEFAULT, REST_DEFAULT_CHOICES, REST_CHOICES, startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest,
@@ -31,7 +32,7 @@ import {
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
@@ -79,7 +80,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v35';
+const APP_BUILD = 'client-log-v36';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -129,17 +130,20 @@ async function start() {
   document.addEventListener('touchend', unlockSound, { passive: true, capture: true });
   document.addEventListener('click', unlockSound, { capture: true });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') { flushDraft(); scheduleRestPush({ leaving: true }); }
+    if (document.visibilityState === 'hidden') { flushDraft(); scheduleRestPush({ leaving: true }); cloudSync({ leaving: true }); }
     else {
       if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().catch(() => {}); // may need a tap; tried anyway
       updateRestPill(); // back from the lock screen: the time left is worked out from the clock
       holdScreen(); // iPhone drops the "keep screen on" when the app is left
+      cloudSync();
       maybeBackupPrompt('open').catch((err) => console.error(err));
       swRegistration?.update().catch(() => {}); // look for a new version when the app comes back
     }
   });
   window.addEventListener('pagehide', () => { flushDraft(); scheduleRestPush({ leaving: true }); });
   watchViewport();
+  db.onDataChange(cloudTouched);
+  window.addEventListener('online', () => cloudSync());
   window.addEventListener('hashchange', render);
   if (!location.hash) history.replaceState(null, '', '#/clients');
   await render();
@@ -148,6 +152,7 @@ async function start() {
       .then((reg) => { swRegistration = reg; })
       .catch((err) => console.warn('Offline mode unavailable:', err));
   }
+  cloudSync(); // anything not saved to the cloud last time
   maybeBackupPrompt('open').catch((err) => console.error(err));
 }
 
@@ -163,6 +168,7 @@ async function loadState() {
   lastAlert = await db.getMeta('lastAlert', null);
   soundPrefs.warn = (await db.getMeta('restWarn', true)) !== false;
   pushState.sub = await db.getMeta('pushSub', null); // this phone only, not in backups
+  Object.assign(cloud, await db.getMeta('cloudBackup', {})); // this phone only, not in backups (holds the recovery code)
   const savedRest = await db.getMeta('restDefault', REST_DEFAULT); // also re-read after a restore
   restDefault = REST_DEFAULT_CHOICES.includes(savedRest) ? savedRest : REST_DEFAULT;
 }
@@ -212,7 +218,8 @@ async function maybeBackupPrompt(where) {
         ? `You’ve made <strong>${state.changesSinceBackup} changes</strong> since your last backup.`
         : `Your last backup was <strong>${days} days ago</strong>.`;
     const ok = await confirmDialog('Time to back up',
-      `<p>${why}</p><p>A backup file protects your clients’ records if this phone is lost or its storage is cleared.</p>`,
+      `<p>${why}</p><p>A backup file protects your clients’ records if this phone is lost or its storage is cleared.</p>
+       ${cloud.on ? '' : '<p class="small muted">Tired of this reminder? Turn on <strong>Cloud backup</strong> in Settings and it happens by itself.</p>'}`,
       'Back up now');
     if (ok) await exportBackup();
   } finally {
@@ -505,6 +512,8 @@ function bodyWeightList(entries) {
 }
 
 function currentBackupStatus() {
+  // Cloud backup working: no reminders to make a file by hand.
+  if (cloudHealthy()) return { ...backupStatus({ lastBackupAt: state.lastBackupAt, changes: 0, hasData: false }), due: false };
   return backupStatus({ lastBackupAt: state.lastBackupAt, changes: state.changesSinceBackup, hasData: state.clients.length > 0 });
 }
 
@@ -522,6 +531,12 @@ function backupLine() {
     <div>${text}${due ? `<div class="note">${notes[reason]}</div>` : ''}</div>
     <button class="btn small primary" data-action="export">Back up now</button>
   </div>`;
+}
+
+function cloudWarning() {
+  if (!cloud.on || cloudHealthy()) return '';
+  return `<div class="notice warn"><strong>Cloud backup isn’t up to date.</strong>
+    ${cloud.lastOkAt ? `The last copy is from ${esc(formatDateTime(cloud.lastOkAt))}.` : 'No copy has been saved yet.'} <a href="#/settings">Details</a></div>`;
 }
 
 function storageWarnings() {
@@ -564,10 +579,13 @@ async function viewClients() {
   if (!state.clients.length) {
     return storageWarnings() + `<div class="empty"><h1>Welcome</h1>
       <p>No clients yet. Add your first client to start logging their sessions and body weight.</p>
-      <a class="btn primary" href="#/client/new">+ Add your first client</a></div>`;
+      <a class="btn primary" href="#/client/new">+ Add your first client</a>
+      <p class="small welcome-restore">Used Liftly before, on this phone or another?</p>
+      <button class="btn secondary" data-action="cloud-restore">Restore from cloud backup</button>
+      <p class="small"><a href="#/settings">Restore from a backup file</a></p></div>`;
   }
   let html = `<div class="page-head"><h1>Clients</h1><a class="btn primary small" href="#/client/new">+ New</a></div>`;
-  html += storageWarnings(); // the backup bar lives in Settings (the backup reminder pop-up still comes when due)
+  html += cloudWarning() + storageWarnings(); // the backup bar lives in Settings (the backup reminder pop-up still comes when due)
   html += `<input type="search" class="search" id="client-search" placeholder="Search by name or goal" value="${esc(state.search)}" autocomplete="off" aria-label="Search clients">
     <div id="client-list">${clientListHtml()}</div>`;
   return html;
@@ -722,6 +740,7 @@ async function deleteClient(id) {
   const ok = await confirmDialog(`Delete ${c.name}?`,
     `<p>This permanently deletes <strong>${esc(c.name)}</strong>, ${plural(w.length, 'session')}, ${plural(p.length, 'workout')} and ${entries(b.length)}.</p>
      <p><strong>This can’t be undone.</strong> For privacy, the client is also removed from the app’s automatic snapshots.
+     ${cloud.on ? 'Older encrypted cloud copies still contain them, and are deleted within 30 days.' : ''}
      If you might need these records, archive the client instead, or back up first.</p>`,
     'Delete permanently', true);
   if (!ok) return;
@@ -2435,6 +2454,9 @@ async function viewSettings() {
     <h2>Rest timer</h2>
     <div id="rest-settings">${restSettingsHtml()}</div>
 
+    <h2>Cloud backup</h2>
+    <div id="cloud-section">${cloudSectionHtml()}</div>
+
     <h2>Backup file</h2>
     ${backupLine()}
     <div class="notice warn"><strong>Backup files contain your clients’ data</strong> (names, contact details, notes, sessions, workouts and body weight) and are not encrypted.
@@ -2461,7 +2483,8 @@ async function viewSettings() {
       <li>${state.installed ? '✅ Running as an installed app.' : '⚠️ Running in the browser. Install it: in Safari tap Share → “Add to Home Screen”.'}</li>
       <li>${persistText}</li>
       ${usage}
-      <li>Your data is stored only on this device. The app never sends it anywhere.</li>
+      <li>${cloud.on ? 'Your records are stored on this phone, and in your encrypted cloud backup that only your recovery code can open.' : 'Your records are stored only on this phone.'}
+        ${pushState.sub ? 'Rest alerts send only the end time and the exercise name.' : ''}</li>
     </ul>
 
     <h2>About</h2>
@@ -2578,11 +2601,17 @@ async function importBackup(input) {
     await alertDialog('Can’t read this file', '<p>This isn’t a Liftly (Client Log) backup file. <strong>Nothing was changed.</strong></p>');
     return;
   }
+  if (await confirmAndRestore(obj)) toast('Backup restored');
+}
+
+// Checks a backup, asks, saves the current data for "Undo last restore", then replaces everything.
+// Used for backup files and cloud copies. Returns true if it was restored.
+async function confirmAndRestore(obj, reason = 'Backup file restored') {
   const v = validateBackup(obj);
   if (!v.ok) {
     await alertDialog('This backup has problems', `<p><strong>Nothing was changed.</strong> Problems found:</p>
       <ul>${v.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul>`);
-    return;
+    return false;
   }
   const [cc, wc, bc, pc] = await Promise.all([db.count('clients'), db.count('workouts'), db.count('bodyweights'), db.count('plans')]);
   const when = v.exportedAt ? formatDateTime(v.exportedAt) : 'an unknown date';
@@ -2591,18 +2620,262 @@ async function importBackup(input) {
      <p>This will <strong>replace everything</strong> currently on this phone (${plural(cc, 'client')}, ${plural(wc, 'session')}, ${plural(pc, 'workout')}, ${entries(bc)}).</p>
      <p>Your current data is saved first. If you change your mind, use <strong>Undo last restore</strong> in Settings.</p>`,
     'Replace and restore', true);
-  if (!ok) return;
+  if (!ok) return false;
   try {
     await restoreBackup(obj);
   } catch (err) {
     await alertDialog('Restore failed', `<p><strong>Nothing was changed.</strong> ${esc(err.message)}</p>`);
-    return;
+    return false;
   }
   await loadState();
   updateDock();
-  toast('Backup restored');
   await go('#/clients');
-  await afterChange('Backup file restored');
+  await afterChange(reason);
+  return true;
+}
+
+// ===================================================================
+// Cloud backup: automatic and encrypted (cloud.js does the encrypting and sending)
+// ===================================================================
+//
+// Every change to the records marks the cloud copy as out of date. It is sent 15 seconds after the
+// last change, when the app is left, when it is opened again, and when the internet comes back, until
+// it works. An empty app is never sent, so a cleared phone can't replace good copies with nothing.
+
+const CLOUD_WAIT = 15 * 1000;
+const CLOUD_RETRY = 5 * 60 * 1000;
+const CLOUD_LATE = 2 * 24 * 60 * 60 * 1000; // changes not saved for this long: show a warning
+
+const cloud = { on: false, code: null, lastOkAt: null, dirtySince: null, error: null }; // saved in meta "cloudBackup"
+let cloudSeq = 0; // counts changes, to notice one made while a copy was being sent
+let cloudTimer = null;
+let cloudRunning = null;
+let newCloudCode = null; // shown in the "turn on" sheet, not in use yet
+
+const saveCloudState = () => db.setMeta('cloudBackup', { on: cloud.on, code: cloud.code, lastOkAt: cloud.lastOkAt, dirtySince: cloud.dirtySince, error: cloud.error });
+const cloudHealthy = () => Boolean(cloud.on && cloud.lastOkAt && (!cloud.dirtySince || Date.now() - cloud.dirtySince < CLOUD_LATE));
+
+function deviceName() {
+  const ua = navigator.userAgent;
+  return /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Windows/.test(ua) ? 'Windows' : /Mac/.test(ua) ? 'Mac' : 'Browser';
+}
+
+function cloudTouched() {
+  cloudSeq += 1;
+  if (!cloud.on) return;
+  if (!cloud.dirtySince) { cloud.dirtySince = Date.now(); saveCloudState().catch((err) => console.error(err)); }
+  clearTimeout(cloudTimer);
+  cloudTimer = setTimeout(cloudSync, CLOUD_WAIT);
+}
+
+// Sends a copy if anything changed. Never throws: returns 'ok', 'nothing', 'empty' or 'failed'.
+function cloudSync({ leaving = false, force = false } = {}) {
+  if (!cloud.on || !cloud.code || (!cloud.dirtySince && !force)) return Promise.resolve('nothing');
+  if (cloudRunning) return cloudRunning;
+  clearTimeout(cloudTimer);
+  cloudRunning = (async () => {
+    const seq = cloudSeq;
+    const code = cloud.code;
+    try {
+      const backup = await buildBackup();
+      if (!backup.data.clients.length) { cloud.dirtySince = null; return 'empty'; }
+      await saveCopy(code, backup, deviceName(), { leaving });
+      if (cloud.code !== code) return 'nothing'; // turned off meanwhile
+      cloud.lastOkAt = Date.now();
+      cloud.error = null;
+      if (cloudSeq === seq) cloud.dirtySince = null;
+      else cloudTimer = setTimeout(cloudSync, CLOUD_WAIT);
+      return 'ok';
+    } catch (err) {
+      console.warn('Cloud backup not saved', err);
+      cloud.error = err instanceof CloudError ? err.message : 'Something went wrong while saving.';
+      if (!cloud.dirtySince) cloud.dirtySince = Date.now();
+      cloudTimer = setTimeout(cloudSync, CLOUD_RETRY);
+      return 'failed';
+    } finally {
+      cloudRunning = null;
+      if (cloud.on) await saveCloudState().catch((err) => console.error(err));
+      refreshCloudSection();
+    }
+  })();
+  refreshCloudSection();
+  return cloudRunning;
+}
+
+function refreshCloudSection() {
+  const el = document.getElementById('cloud-section');
+  if (el) el.innerHTML = cloudSectionHtml();
+}
+
+function cloudSectionHtml() {
+  if (!cloud.on) {
+    return `<p class="hint">Saves a copy by itself after every change, so losing this phone doesn’t mean losing your clients’ history.
+        It is encrypted on this phone first: only your recovery code can open it.</p>
+      <button class="btn primary block" data-action="cloud-on">Turn on cloud backup</button>
+      <button class="btn secondary block" data-action="cloud-restore">Restore from cloud backup</button>`;
+  }
+  const status = cloudRunning ? 'Saving a copy…'
+    : cloud.dirtySince && cloud.error ? cloud.error
+      : cloud.dirtySince ? 'New changes will be saved in a moment.' : 'Everything is saved.';
+  return `<div class="backup-line${cloudHealthy() ? '' : ' warn'}">
+      <div>${cloud.lastOkAt ? `Last copy: ${esc(formatDateTime(cloud.lastOkAt))}` : 'No copy yet'}<div class="note">${esc(status)}</div></div>
+      <button class="btn small primary" data-action="cloud-now">Save now</button>
+    </div>
+    <button class="btn secondary block" data-action="cloud-code">Show recovery code</button>
+    <button class="btn secondary block" data-action="cloud-restore">Restore an earlier copy</button>
+    <button class="btn ghost block" data-action="cloud-off">Turn off cloud backup</button>
+    <p class="hint">Keeps the last copy of each day for 30 days, and always the newest one.</p>`;
+}
+
+function codeSheet({ title, code, turnOn }) {
+  closeOverlay();
+  overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
+    <div class="sheet code-sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <div class="row-between"><h2 class="no-margin">${esc(title)}</h2>
+        <button type="button" class="btn ghost small" data-action="close-overlay">${turnOn ? 'Cancel' : 'Done'}</button></div>
+      <p class="code-box" id="cloud-code" aria-label="Recovery code">${code.split('-').map((g) => `<span>${esc(g)}</span>`).join('')}</p>
+      <p>This is the <strong>only key</strong> to your cloud backup. Save it where you can reach it without this phone:
+        the iPhone <strong>Passwords</strong> app, a note in iCloud, or on paper.</p>
+      <p><strong>If you lose it, nobody can open the backup.</strong> There is no “forgot code”.</p>
+      <div class="btn-row"><button type="button" class="btn secondary" data-action="cloud-copy-code">Copy code</button>
+        ${navigator.share ? '<button type="button" class="btn secondary" data-action="cloud-share-code">Share…</button>' : ''}</div>
+      ${turnOn ? '<button type="button" class="btn primary block" data-action="cloud-confirm">I’ve saved it · Turn on</button><div class="field-error" id="cloud-error" aria-live="polite"></div>' : ''}
+    </div>`;
+  document.body.classList.add('no-scroll');
+}
+
+async function openCloudOn() {
+  let ready;
+  try { ready = await cloudReady(); } catch (err) { await alertDialog('No connection', `<p>${esc(err.message)}</p>`); return; }
+  if (!ready) { await alertDialog('Not set up yet', '<p>The backup service hasn’t been updated yet, so cloud backup can’t be turned on.</p>'); return; }
+  newCloudCode = await makeCode();
+  codeSheet({ title: 'Your recovery code', code: newCloudCode, turnOn: true });
+}
+
+// Saves the first copy, opens it again to prove it can be restored, and only then switches on.
+async function confirmCloudOn() {
+  const code = newCloudCode;
+  const err = document.getElementById('cloud-error');
+  const btn = overlayRoot.querySelector('[data-action="cloud-confirm"]');
+  if (!code || !btn) return;
+  btn.disabled = true; btn.textContent = 'Saving the first copy…'; err.textContent = '';
+  try {
+    const backup = await buildBackup();
+    const seq = cloudSeq;
+    if (backup.data.clients.length) {
+      const saved = await saveCopy(code, backup, deviceName());
+      const back = await openCopy(code, saved.id);
+      if (JSON.stringify(back) !== JSON.stringify(backup)) throw new CloudError('damaged', 'The copy didn’t come back the same. Please try again.');
+    }
+    Object.assign(cloud, { on: true, code, lastOkAt: backup.data.clients.length ? Date.now() : null, dirtySince: cloudSeq === seq ? null : Date.now(), error: null });
+    await saveCloudState();
+    newCloudCode = null;
+    closeOverlay();
+    refreshCloudSection();
+    toast('Cloud backup is on · first copy checked');
+  } catch (e) {
+    console.error(e);
+    btn.disabled = false; btn.textContent = 'Try again';
+    err.textContent = e instanceof CloudError ? e.message : 'Something went wrong. Nothing was turned on.';
+  }
+}
+
+const shownCode = () => newCloudCode || cloud.code;
+
+async function copyCloudCode() {
+  try { await navigator.clipboard.writeText(shownCode()); toast('Code copied. Now paste it somewhere safe.'); }
+  catch { toast('Couldn’t copy. Write the code down instead.'); }
+}
+
+async function shareCloudCode() {
+  try { await navigator.share({ title: 'Liftly recovery code', text: `Liftly recovery code: ${shownCode()}` }); }
+  catch (err) { if (err.name !== 'AbortError') toast('Couldn’t open sharing. Copy the code instead.'); }
+}
+
+async function turnCloudOff() {
+  if (!(await confirmDialog('Turn off cloud backup?', '<p>New changes will be saved only on this phone. You’ll need to make backup files yourself again.</p>', 'Turn off', true))) return;
+  const wipe = await askYesNo('Delete the cloud copies too?',
+    '<p>If you keep them, your <strong>recovery code</strong> can still open them later. This phone will forget the code.</p>', 'Delete copies', 'Keep them');
+  if (wipe) {
+    try { await deleteCopies(cloud.code); } catch (err) {
+      await alertDialog('Not deleted', `<p>${esc(err.message)}</p><p>Cloud backup is still on.</p>`);
+      return;
+    }
+  }
+  clearTimeout(cloudTimer);
+  Object.assign(cloud, { on: false, code: null, lastOkAt: null, dirtySince: null, error: null });
+  await saveCloudState();
+  refreshCloudSection();
+  toast(wipe ? 'Cloud backup off · copies deleted' : 'Cloud backup off');
+}
+
+// Restore: with this phone's own code, or one typed in (a new phone).
+let restoreCode = null;
+let restoreCopies = [];
+
+async function openCloudRestore() {
+  if (cloud.on) { await showCopies(cloud.code); return; }
+  closeOverlay();
+  overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
+    <form class="sheet code-sheet" role="dialog" aria-modal="true" aria-label="Restore from cloud backup" data-form="cloud-code" novalidate>
+      <div class="row-between"><h2 class="no-margin">Restore from cloud</h2>
+        <button type="button" class="btn ghost small" data-action="close-overlay">Cancel</button></div>
+      <label class="field"><span>Recovery code</span>
+        <input type="text" name="code" id="cloud-code-input" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="60"></label>
+      <p class="hint">The 24 letters and numbers you saved when you turned cloud backup on.</p>
+      <div class="field-error" id="cloud-error" aria-live="polite"></div>
+      <button type="submit" class="btn primary block">Find my backup</button>
+    </form>`;
+  document.body.classList.add('no-scroll');
+  document.getElementById('cloud-code-input').focus();
+}
+
+async function submitCloudCode(form) {
+  const err = form.querySelector('#cloud-error');
+  err.textContent = '';
+  const code = await readCode(form.elements.code.value);
+  if (!code) { err.textContent = 'That isn’t a valid code. Check for a missing or mistyped letter.'; form.elements.code.focus(); return; }
+  const btn = form.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try { await showCopies(code, true); } catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
+}
+
+async function showCopies(code, throwErrors = false) {
+  let copies;
+  try { copies = await listCopies(code); } catch (err) {
+    if (throwErrors) throw err;
+    await alertDialog('Couldn’t open the cloud backup', `<p>${esc(err.message)}</p>`);
+    return;
+  }
+  restoreCode = code;
+  restoreCopies = copies;
+  closeOverlay();
+  overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Cloud copies">
+      <div class="row-between"><h2 class="no-margin">Choose a copy</h2>
+        <button type="button" class="btn ghost small" data-action="close-overlay">Cancel</button></div>
+      <div class="copies">${copies.map((v, i) => `<button class="switch-item" data-action="cloud-pick" data-id="${v.id}">
+        <span class="row-main">${esc(formatDateTime(v.at))}<span class="row-sub">${[v.clients == null ? '' : plural(v.clients, 'client'), v.sessions == null ? '' : plural(v.sessions, 'session'), esc(v.device)].filter(Boolean).join(' · ')}</span></span>
+        ${i === 0 ? '<span class="badge">Newest</span>' : ''}</button>`).join('')}</div>
+    </div>`;
+  document.body.classList.add('no-scroll');
+}
+
+async function restoreCopy(id) {
+  const code = restoreCode;
+  if (!code || !restoreCopies.some((v) => v.id === id)) return;
+  toast('Opening the copy…');
+  let obj;
+  try { obj = await openCopy(code, id); } catch (err) {
+    await alertDialog('Couldn’t open this copy', `<p><strong>Nothing was changed.</strong> ${esc(err.message)}</p>`);
+    return;
+  }
+  if (!(await confirmAndRestore(obj, 'Cloud copy restored'))) return;
+  if (!cloud.on && state.installed) { // a new phone: carry on backing up with the same code
+    Object.assign(cloud, { on: true, code, lastOkAt: Date.now(), dirtySince: null, error: null });
+    await saveCloudState();
+    toast('Restored · cloud backup is on for this phone');
+  } else toast('Cloud copy restored');
 }
 
 async function undoImport() {
@@ -3170,8 +3443,8 @@ function openSwitcher() {
 }
 
 function switcherListHtml(query) {
-  const q = query.trim().toLowerCase();
-  const list = state.clients.filter((c) => !c.archived && (!q || c.name.toLowerCase().includes(q)))
+  const q = foldText(query);
+  const list = state.clients.filter((c) => !c.archived && (!q || foldText(c.name).includes(q)))
     .sort((a, b) => a.name.localeCompare(b.name));
   if (!state.clients.some((c) => !c.archived)) return '<p class="muted">No clients yet.</p>';
   if (!list.length) return `<p class="muted">No clients match “${esc(query)}”.</p>`;
@@ -3272,6 +3545,18 @@ const actions = {
   },
   'toggle-archive': (el) => toggleArchive(el.dataset.id),
   'delete-client': (el) => deleteClient(el.dataset.id),
+  'cloud-on': () => openCloudOn(),
+  'cloud-confirm': () => confirmCloudOn(),
+  'cloud-copy-code': () => copyCloudCode(),
+  'cloud-share-code': () => shareCloudCode(),
+  'cloud-code': () => { newCloudCode = null; codeSheet({ title: 'Your recovery code', code: cloud.code, turnOn: false }); },
+  'cloud-now': async () => {
+    const r = await cloudSync({ force: true });
+    toast(r === 'ok' ? 'Copy saved to the cloud' : r === 'empty' ? 'Nothing to save yet' : cloud.error || 'Not saved');
+  },
+  'cloud-off': () => turnCloudOff(),
+  'cloud-restore': () => openCloudRestore(),
+  'cloud-pick': (el) => restoreCopy(Number(el.dataset.id)),
   'export': () => exportBackup(),
   'download-backup': () => downloadBackup(),
   'restore-snapshot': (el) => restoreSnapshot(el.dataset.id),
@@ -3406,7 +3691,7 @@ const actions = {
 
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
-const SLOW_ACTIONS = new Set(['end-session', 'save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
+const SLOW_ACTIONS = new Set(['cloud-on', 'cloud-confirm', 'cloud-now', 'cloud-off', 'cloud-restore', 'cloud-pick', 'end-session', 'save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
   'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'client-swipe-delete', 'plan-copy', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
 
 async function onClick(e) {
@@ -3500,6 +3785,7 @@ async function onSubmit(e) {
     else if (form.dataset.form === 'bodyweight') await saveBodyWeight(form);
     else if (form.dataset.form === 'set-sheet') await saveSetSheet(form);
     else if (form.dataset.form === 'copy-plan') await copyPlan(form);
+    else if (form.dataset.form === 'cloud-code') await submitCloudCode(form);
   } catch (err) {
     console.error(err);
     await alertDialog('Couldn’t save', `<p>${esc(err.message)}</p>`);

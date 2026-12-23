@@ -1,4 +1,31 @@
-# Liftly rest-alert service
+# Liftly's server
+
+Two small jobs, one free Cloudflare Worker: **rest alerts** and **encrypted cloud backup**.
+
+## Updating it (after a change in this folder)
+
+On the PC, in PowerShell:
+
+```powershell
+cd $HOME\Documents\client-log; git pull; cd worker; npx.cmd wrangler deploy
+```
+
+Check: https://liftly-push.oppsyunero.workers.dev/health → `{"ok":true,"ready":true,"backup":true}`.
+
+## Cloud backup (`src/vault.js`)
+
+The app encrypts everything on the phone (AES-256-GCM) with a key made from the 24-letter recovery code, then
+sends the result here. This service stores only encrypted copies, their size and time, and a hash of an access token.
+It never receives the code or the key, so **nobody can read or recover a backup without the code**, including us.
+
+- Kept: the newest copy always, the newest 10 of the last 30 days, and the last of each day for 30 days.
+- Limits: 10 vaults (this is a private service), 6 MB per copy, 60 MB per vault.
+- `/vault/save`, `/vault/list`, `/vault/get`, `/vault/delete`: POST, only from the app's own website.
+- Never change how the code is turned into keys (`keysFor` in `js/cloud.js`): old backups would stop opening.
+  A test in `tests/tests.js` guards this.
+- Test: `npx wrangler dev --port 8787`, then `node test/vault.test.mjs http://localhost:8787`.
+
+# Rest alerts
 
 iPhone freezes a home-screen web app the moment you leave it, so the app can't beep.
 This small Cloudflare Worker sends a **"Rest over · Next set · Squat"** push notification instead:
@@ -52,6 +79,7 @@ Test: log a set, leave the app (go to the home screen), wait for the rest to end
 ## Files
 
 - `src/index.js` — the Worker (`/schedule`, `/cancel`, `/health`) and the `RestPush` Durable Object
+- `src/vault.js` — encrypted cloud backup: `/vault/*` and the `BackupVault` Durable Object
 - `src/webpush.js` — Web Push encryption (RFC 8291) and VAPID (RFC 8292) with built-in WebCrypto;
   checked against the RFC 8291 worked example byte for byte
 - `scripts/vapid-keys.mjs` — makes the key pair

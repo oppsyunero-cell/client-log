@@ -1,5 +1,6 @@
-// Liftly rest-alert push service (Cloudflare Worker + one Durable Object per phone).
+// Liftly's small server (Cloudflare Worker): rest alerts (below) and encrypted cloud backup (vault.js).
 //
+// REST ALERTS: one Durable Object per phone.
 // The app calls this when you LEAVE it during a rest:   POST /schedule  { subscription, endsAt, title, body }
 // and when you COME BACK (or skip / finish the rest):   POST /cancel    { endpoint }
 // At endsAt, the Durable Object's alarm sends one push notification to that phone.
@@ -11,6 +12,9 @@
 // Secrets (wrangler secret put): VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY.  Vars (wrangler.toml): ALLOWED_ORIGINS, VAPID_SUBJECT.
 
 import { sendPush } from './webpush.js';
+import { handleVault, BackupVault } from './vault.js';
+
+export { BackupVault };
 
 const MAX_DELAY_MS = 30 * 60 * 1000; // a rest longer than 30 minutes isn't scheduled
 const PUSH_HOSTS = /^https:\/\/([a-z0-9-]+\.)*(push\.apple\.com|googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)\//;
@@ -45,12 +49,14 @@ export default {
     const headers = cors(origin, env.ALLOWED_ORIGINS || '');
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
-    if (url.pathname === '/health') return json({ ok: true, ready: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY) }, 200, headers);
+    if (url.pathname === '/health') return json({ ok: true, ready: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), backup: Boolean(env.VAULT) }, 200, headers);
     if (request.method !== 'POST') return json({ error: 'POST only' }, 405, headers);
     if (headers['Access-Control-Allow-Origin'] === 'null') return json({ error: 'origin not allowed' }, 403, headers);
 
     let data;
     try { data = await request.json(); } catch { return json({ error: 'bad JSON' }, 400, headers); }
+
+    if (url.pathname.startsWith('/vault/')) return handleVault(url.pathname.slice(7), data, env, (body, status = 200) => json(body, status, headers));
 
     if (url.pathname === '/schedule') {
       const { subscription, endsAt } = data || {};

@@ -5,7 +5,7 @@
   "scripts": {
     "deploy": "wrangler deploy",
     "keys": "node scripts/vapid-keys.mjs",
-    "test": "node test/webpush.test.mjs && node test/worker.test.mjs"
+    "test": "node test/webpush.test.mjs && node test/worker.test.mjs && node test/vault.test.mjs"
   },
   "devDependencies": {
     "wrangler": "^4"

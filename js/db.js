@@ -75,6 +75,13 @@ function result(req) {
   });
 }
 
+// Called after every saved change to clients, sessions, body weights or workouts (cloud backup uses it,
+// so no kind of change can be forgotten). Settings, drafts and snapshots don't count.
+const DATA_STORES = ['clients', 'workouts', 'bodyweights', 'plans'];
+let dataListener = null;
+export function onDataChange(fn) { dataListener = fn; }
+function changed(store) { if (dataListener && DATA_STORES.includes(store)) dataListener(); }
+
 export async function getAll(store) {
   const d = await openDB();
   return result(d.transaction(store).objectStore(store).getAll());
@@ -102,6 +109,7 @@ export async function put(store, value) {
   const done = finished(tx);
   tx.objectStore(store).put(value);
   await done;
+  changed(store);
   return value;
 }
 
@@ -113,6 +121,7 @@ export async function putMany(store, values) {
   const s = tx.objectStore(store);
   for (const v of values) s.put(v);
   await done;
+  changed(store);
 }
 
 // Saves one record plus some meta records (e.g. a draft) in one transaction.
@@ -123,6 +132,7 @@ export async function putWithMeta(store, value, metaRecords) {
   tx.objectStore(store).put(value);
   for (const m of metaRecords) tx.objectStore('meta').put(m);
   await done;
+  changed(store);
 }
 
 export async function del(store, id) {
@@ -131,6 +141,7 @@ export async function del(store, id) {
   const done = finished(tx);
   tx.objectStore(store).delete(id);
   await done;
+  changed(store);
 }
 
 export async function getMeta(key, fallback = null) {
@@ -192,6 +203,7 @@ export async function deleteClientCascade(clientId) {
     cursor.continue();
   };
   await done;
+  changed('clients');
 }
 
 // Saves an automatic snapshot so that at most `keep` are kept. The oldest ones are
@@ -269,4 +281,5 @@ export async function replaceAll(data, { unit = null, restDefault = null, snapsh
     throw err;
   }
   await done;
+  changed('clients');
 }

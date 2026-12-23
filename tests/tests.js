@@ -9,6 +9,7 @@ import {
 } from '../js/backup.js';
 import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
 import { isDateStr, relativeDate, foldText } from '../js/util.js';
+import { makeCode, readCode, keysFor, seal, unseal } from '../js/cloud.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
@@ -1073,6 +1074,55 @@ await test('Set notes: saved with the set, kept in backups, a broken note is cau
   file.data.workouts[0].exercises[0].sets[0].note = 'x'.repeat(301);
   const bad = validateBackup(throughFile(file));
   assert(!bad.ok && bad.errors.some((e) => e.includes('invalid note')), 'a too-long note is caught');
+});
+
+await test('Cloud backup: recovery code', async () => {
+  const code = await makeCode();
+  assert(/^([0-9A-HJKMNP-TV-Z]{4}-){5}[0-9A-HJKMNP-TV-Z]{4}$/.test(code), code);
+  assertEqual(await readCode(code), code, 'reads back');
+  assertEqual(await readCode(` ${code.toLowerCase().replace(/-/g, ' ')} `), code, 'any case, spaces instead of dashes');
+  assertEqual(await readCode(code.replace(/0/g, 'O').replace(/1/g, 'l')), code, 'O = 0 and l = 1');
+  let caught = 0;
+  for (let i = 0; i < 24; i++) { // one wrong letter at each place
+    const c = code.replace(/-/g, '').split(''); c[i] = c[i] === '7' ? '8' : '7';
+    if ((await readCode(c.join(''))) == null) caught += 1;
+  }
+  assert(caught >= 22, `typing mistakes caught: ${caught} of 24`);
+  assertEqual([await readCode(''), await readCode('ABCD'), await readCode(code + 'A')], [null, null, null], 'wrong length');
+  assert((await makeCode()) !== code, 'a new one every time');
+});
+
+await test('Cloud backup: keys must never change between versions (old backups would be locked)', async () => {
+  const code = await makeCode(new Uint8Array(14).map((_, i) => i * 17));
+  const k = await keysFor(code);
+  assertEqual([code, k.vault, k.token], ['008J-4CT4-ANK7-F24S-NAXW-SQBT', '97eb7d296f385ea1adf4e0ecd6ba0605', '05d03b91cabd41ba7b03a0ba9fe9a21495c2c0c4d2640723392efd83d74ceb24'], 'same code, same address and token');
+  assertEqual(await unseal(k, 'data', 'AQH6Qvy3Q80uzrxgSQE/sKg2vfJq2VWFYR8fDbVx5+qbmikdLUtEPJRYpjcTKngRSWpo2vdFxTC5h7TT973AHOE3poYU/BbboOJ2AdLX'), { hello: 'Hương', n: 42.5 }, 'a copy sealed by version 2.1.0 still opens');
+});
+
+await test('Cloud backup: only the right code opens a copy, and nothing readable is sent', async () => {
+  const a = await keysFor(await makeCode()); const b = await keysFor(await makeCode());
+  const data = { clients: [{ name: 'Hương', phone: '0901234567' }], big: 'squat '.repeat(20000) };
+  const sealed = await seal(a, 'data', data);
+  assertEqual(await unseal(a, 'data', sealed), data, 'comes back the same');
+  assert(sealed.length < 5000, `compressed: ${sealed.length} characters`);
+  assert(!atob(sealed).includes('0901234567') && !atob(sealed).includes('squat'), 'nothing readable');
+  assert((await seal(a, 'data', data)) !== sealed, 'never the same twice');
+  const fails = async (fn) => { try { await fn(); return false; } catch { return true; } };
+  assert(await fails(() => unseal(b, 'data', sealed)), 'another code cannot open it');
+  assert(await fails(() => unseal(a, 'label', sealed)), 'data cannot pose as a label');
+  const broken = sealed.slice(0, 60) + (sealed[60] === 'A' ? 'B' : 'A') + sealed.slice(61);
+  assert(await fails(() => unseal(a, 'data', broken)), 'a changed copy is refused');
+});
+
+await test('Every kind of change to the records is noticed (cloud backup)', async () => {
+  let n = 0; db.onDataChange(() => { n += 1; });
+  try {
+    await db.put('clients', { id: 'hook', name: 'Hook' }); await db.putMany('plans', [{ id: 'hp', clientId: 'hook', name: 'P', exercises: [] }]);
+    await db.putWithMeta('workouts', { id: 'hw', clientId: 'hook', date: '2026-12-01', unit: 'kg', exercises: [] }, []); await db.del('workouts', 'hw');
+    assertEqual(n, 4, 'put, putMany, putWithMeta, del');
+    await db.setMeta('unit', await db.getMeta('unit', 'kg')); assertEqual(n, 4, 'settings do not count');
+    await db.deleteClientCascade('hook'); assertEqual(n, 5, 'deleting a client counts');
+  } finally { db.onDataChange(null); }
 });
 
 await test('Search ignores accents', () => {

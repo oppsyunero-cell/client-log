@@ -31,12 +31,16 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 
 ## Backups
 
+- **Cloud backup (recommended):** Settings → **Turn on cloud backup**. Saves an encrypted copy by itself after every change. Save the
+  24-letter **recovery code** outside the phone: it is the only key, and a lost code can't be replaced.
+  New phone: install Liftly → **Restore from cloud backup** → enter the code. How it works: `worker/README.md`.
+
 - **Back up now** (main screen or Settings) → in the share sheet choose **Save to Files** → pick a private folder (e.g. iCloud Drive → "Client Log Backups") → Save.
   If iPhone says it was cancelled, the app asks "Did you save the file?". Answer honestly: Last backup only updates on Yes.
   If the share sheet doesn't work, use **Download backup file** in Settings.
 - **Automatic snapshots:** the app also saves a snapshot inside itself after every change (client, session, workout or body weight) and keeps the last 10 (Settings → **Restore a snapshot**). They protect against mistakes, not against losing the phone, so keep making backup files.
 - The file is named `client-log-backup-YYYY-MM-DD.json`. It contains client names, contact details, notes, sessions, workouts and body weight. **It is not encrypted.** Don't email it or send it in chat apps.
-- The main screen always shows **"Last backup: X days ago"**. It turns orange after 10 changes or 7 days, whichever comes first, and the app reminds you.
+- Settings shows **"Last backup: X days ago"** (no reminders while cloud backup is working). It turns orange after 10 changes or 7 days, whichever comes first, and the app reminds you.
 - **Import:** Settings → **Import backup…** → choose the file. The app checks the whole file first, saves your current data, then replaces everything in one go. If anything is wrong, nothing changes.
 - **Undo last restore** (in Settings) puts back what was in the app before the last import or snapshot restore.
 - Backup files are listed in `.gitignore`, so even if one ends up in this folder, git will never upload it.
@@ -109,6 +113,7 @@ Data you enter in the computer preview stays in that browser only.
 | `css/styles.css` | Look and layout (phone first, large buttons) |
 | `js/app.js` | All screens and what happens when you tap things |
 | `js/db.js` | Saving and loading data on the phone (IndexedDB) |
+| `js/cloud.js` | Encrypted cloud backup: recovery code, encryption, talking to the server |
 | `js/backup.js` | Export, import checks, all-or-nothing restore, undo |
 | `js/units.js` | kg / lb conversion for display, and strict number-box checking |
 | `js/util.js` | Small helpers for dates and safe text |
