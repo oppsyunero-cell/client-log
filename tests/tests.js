@@ -10,6 +10,7 @@ import {
 import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
 import { isDateStr, relativeDate, foldText } from '../js/util.js';
 import { makeCode, readCode, keysFor, seal, unseal } from '../js/cloud.js';
+import { packStatus, adjustFor, readCount, commonSizes, validPack } from '../js/packages.js';
 import {
   latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
@@ -1150,6 +1151,71 @@ await test('Workouts: last done and which one was done last time', () => {
   assertEqual(planHistory(plans, [], '2026-12-07').nextId, 'A', 'never trained: the first one');
   assertEqual(planHistory(plans, [day('2026-12-03', ['Row'], 'B'), day('2026-12-06', ['Curl'])], '2026-12-07').nextId, 'C', 'a free day in between does not reset the order');
   assertEqual(planHistory([{ id: 'E', name: 'Empty', exercises: [] }], [], '2026-12-07').nextId, null, 'an empty workout is never suggested');
+});
+
+await test('Package: every training day uses one session; deleting it gives it back', () => {
+  const day = (date, id = date, clientId = 'a', sets = [{ reps: 5, weight: 50 }]) => ({ id, clientId, date, unit: 'kg', exercises: [{ name: 'Squat', sets }] });
+  const c = { id: 'a', pack: { bought: [{ id: 'p1', n: 10, date: '2026-12-01' }], adjust: 0, missed: [] } };
+  const today = '2026-12-10';
+  const s = [day('2026-11-30'), day('2026-12-01'), day('2026-12-03'), day('2026-12-03', 'evening'), day('2026-12-05', 'x', 'b'), day('2026-12-06', 'empty', 'a', []), day('2026-12-10'), day('2026-12-20')];
+  const st = packStatus(c, s, today);
+  assertEqual([st.used, st.left, st.total], [3, 7, 10], 'not counted: before the package, 2nd session of a day, other clients, no sets, future');
+  assertEqual([st.days.map((d) => d.date), st.days[0].no, st.next, st.todayCounted], [['2026-12-10', '2026-12-03', '2026-12-01'], { no: 3, of: 10 }, { no: 4, of: 10 }, true], 'days');
+  assertEqual(packStatus(c, s.slice(0, 2), today).left, 9, 'fewer logged days: given back');
+  assertEqual([packStatus({ id: 'a' }, s, today), packStatus({ id: 'a', pack: { bought: [] } }, s, today)], [null, null], 'no package');
+});
+
+await test('Package: missed days, corrections, renewals and going over', () => {
+  const day = (n) => ({ id: `d${n}`, clientId: 'a', date: `2026-12-${String(n).padStart(2, '0')}`, unit: 'kg', exercises: [{ name: 'Squat', sets: [{ reps: 5, weight: 50 }] }] });
+  const today = '2026-12-28';
+  const pack = (over = {}) => ({ id: 'a', pack: { bought: [{ id: 'p1', n: 5, date: '2026-12-01' }], adjust: 0, missed: [], ...over } });
+  const s = [day(2), day(4), day(6)];
+  let st = packStatus(pack({ missed: ['2026-12-05', '2026-12-06', '2026-11-20'] }), s, today);
+  assertEqual([st.used, st.left, st.low, st.out], [4, 1, true, false], 'a missed day counts once, never on a day that was trained or before the package');
+  assertEqual(st.days.find((d) => d.date === '2026-12-05'), { date: '2026-12-05', missed: true, no: { no: 3, of: 5 }, over: false }, 'numbered in order of date');
+  // "2 left" typed by hand, whatever is logged
+  for (const left of [0, 2, 5]) assertEqual(packStatus(pack({ adjust: adjustFor(packStatus(pack({ adjust: -9 }), s, today), left) }), s, today).left, left, `set to ${left} by hand`);
+  st = packStatus(pack({ adjust: 1 }), s, today);
+  assertEqual(st.days.map((d) => d.no.no), [4, 3, 2], 'one used before Liftly: numbering starts at 2');
+  st = packStatus(pack({ adjust: -1 }), s, today);
+  assertEqual(st.days.map((d) => [d.no?.no ?? null, d.over]), [[2, false], [1, false], [null, false]], 'one logged that does not count');
+  st = packStatus(pack({ adjust: 4 }), s, today);
+  assertEqual([st.left, st.out, st.next, st.days.map((d) => d.over), st.current.used], [-2, true, null, [true, true, false], 5], 'two over');
+  // Renewed while 2 over: they come off the new package. Oldest package is used up first.
+  st = packStatus(pack({ adjust: 4, bought: [{ id: 'p2', n: 10, date: '2026-12-20' }, { id: 'p1', n: 5, date: '2026-12-01' }] }), s, today);
+  assertEqual([st.left, st.first, st.current.id, st.current.used, st.next], [8, '2026-12-01', 'p2', 2, { no: 3, of: 10 }], 'carried into the renewal');
+  // Renewed early: what is left carries over
+  st = packStatus(pack({ bought: [{ id: 'p1', n: 5, date: '2026-12-01' }, { id: 'p2', n: 10, date: '2026-12-05' }] }), s, today);
+  assertEqual([st.left, st.current.id, st.packs.map((p) => p.used)], [12, 'p1', [3, 0]], '2 of the old + 10 new');
+});
+
+await test('Package: number boxes and size buttons', () => {
+  assertEqual(['20', ' 7 ', '0', '501', '', '2.5', '-1', '1e2', 'x'].map((t) => readCount(t, 0, 500)), [20, 7, 0, null, null, null, null, null, null], 'numbers');
+  assertEqual(readCount('0', 1, 500), null, 'at least 1');
+  assertEqual(commonSizes([]), [10, 20, 30, 50], 'usual sizes');
+  assertEqual(commonSizes([{ pack: { bought: [{ n: 24 }, { n: 24 }, { n: 12 }] } }, {}]), [10, 12, 20, 24], 'the ones used most come in');
+});
+
+await test('Package: in backups, restored exactly; older files have none; a broken one is caught; gone with the client', async () => {
+  await freshDb();
+  const data = sampleData('k');
+  data.clients[0].pack = { bought: [{ id: 'p1', n: 20, date: '2026-12-01' }], adjust: 3, missed: ['2026-12-04'] };
+  await seed(data);
+  await takeAutoSnapshot('with a package');
+  const file = throughFile(await buildBackup());
+  assertEqual(file.data.clients.find((c) => c.id === 'k-c1').pack, data.clients[0].pack, 'in the file');
+  await freshDb();
+  await restoreBackup(file);
+  assertEqual(await readAll(), data, 'restored exactly');
+  assert(validateBackup(throughFile(wrap(sampleData('o')))).ok, 'an older file without packages');
+  const p = (over) => ({ bought: [{ id: 'p', n: 10, date: '2026-12-01' }], adjust: 0, missed: [], ...over });
+  assert(validPack(p()) && validPack({ bought: p().bought }), 'good ones');
+  for (const bad of [null, [], {}, p({ bought: [] }), p({ bought: [{ id: 'p', n: 0, date: '2026-12-01' }] }), p({ bought: [{ id: 'p', n: 2.5, date: '2026-12-01' }] }), p({ bought: [{ id: 'p', n: 5, date: '2026-02-30' }] }),
+    p({ bought: [...p().bought, ...p().bought] }), p({ adjust: 'x' }), p({ missed: ['soon'] }), p({ missed: 3 })]) assert(!validPack(bad), `accepted: ${JSON.stringify(bad)}`);
+  file.data.clients.find((c) => c.id === 'k-c1').pack.bought[0].n = -4;
+  assert(!validateBackup(file).ok, 'a broken package stops the restore');
+  await db.deleteClientCascade('k-c1');
+  assert(!JSON.stringify([await readAll(), await db.getAll('snapshots')]).includes('2026-12-04'), 'deleted with the client, also from snapshots');
 });
 
 await test('Backups keep set times; old backups without times still import', async () => {

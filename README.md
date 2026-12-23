@@ -22,6 +22,13 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 - A **rest timer** starts after each set at the **Default rest time** (Settings; 60 s unless changed), for every exercise. Tap the timer for −15 / +15 and other lengths; these change only the current rest. It keeps correct time if the phone locks, and beeps when it ends **only while the app is open**: iPhone doesn’t let web apps alert you when they are closed or the screen is locked.
 - To change a session’s date or note, or log a past day, use **Edit session** / **Log a past day** (the full form).
 
+## Session packages
+
+- Open a client → **Add session package**: how many sessions they bought and when. Liftly fills in how many are left from the sessions already logged; change that number if some were done before you used Liftly.
+- After that it counts by itself: **every day with at least one logged set uses one session**. Delete the sets and the session is given back. What's left shows in the client list, on **Today** and when you end a session: yellow at 3 or fewer, red when used up.
+- Tap the package for the full record: every date that used a session, and each package bought. **Missed session** charges a late cancellation, **Fix the count** sets the number by hand, **Renew** adds a new package (sessions left over, or over the limit, carry on into it).
+- Packages are part of every backup. How it counts: `js/packages.js`.
+
 ## Where your data lives
 
 - Data is saved in your phone's built-in browser database (called **IndexedDB**), inside the installed app.

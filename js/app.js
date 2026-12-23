@@ -30,9 +30,10 @@ import {
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
 } from './workouts.js';
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
+import { packStatus, adjustFor, readCount, commonSizes, PACK_MAX } from './packages.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.2.0';
 let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
 let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
 
@@ -80,7 +81,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v37';
+const APP_BUILD = 'client-log-v38';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -300,8 +301,10 @@ async function endSession() {
   const st = sessionStatus(sessions, c.id, today, now);
   if (!st?.live) { await refreshLive(); updateDock(); toast('No session running'); return; }
   const sum = daySummary(sessions, today, state.unit, today);
+  const pack = packStatus(c, sessions, today);
   const ok = await confirmDialog('End session?', `<p><strong>${esc(c.name)}</strong> · ${esc(fmtDuration(now - st.startedAt))}</p>
     <p>${plural(sum.sets, 'set')} · ${plural(sum.exercises, 'exercise')} · ${Math.round(sum.volume).toLocaleString('en-GB')} ${state.unit}${sum.prs ? ` · ${plural(sum.prs, 'PR')}` : ''}</p>
+    ${pack ? `<p>Package: <strong class="${packTone(pack).trim()}">${packLeftText(pack)}</strong></p>` : ''}
     <p class="small muted">Logging another set today carries the session on.</p>`, 'End session');
   if (!ok) return;
   const w = await db.get('workouts', st.session.id);
@@ -402,6 +405,7 @@ async function render() {
         tab = 'clients';
         if (parts[1] === 'new') view = viewClientForm(null);
         else if (parts[2] === 'edit') view = viewClientForm(parts[1]);
+        else if (parts[2] === 'package') view = await viewPackage(parts[1]);
         else view = await viewClientProfile(parts[1]);
         break;
       case 'workouts': tab = 'workouts'; view = await viewPlans(); break;
@@ -575,7 +579,10 @@ async function viewClients() {
     if (!monthDays.has(w.clientId)) monthDays.set(w.clientId, new Set());
     monthDays.get(w.clientId).add(w.date);
   }
-  clientSummaries = { lastWorkout: latestByClient(workouts), lastBody: latestByClient(bodyweights), monthDays };
+  const byClient = new Map();
+  for (const w of workouts) { if (!byClient.has(w.clientId)) byClient.set(w.clientId, []); byClient.get(w.clientId).push(w); }
+  const packs = new Map(state.clients.filter((c) => c.pack).map((c) => [c.id, packStatus(c, byClient.get(c.id) || [], todayStr())]));
+  clientSummaries = { lastWorkout: latestByClient(workouts), lastBody: latestByClient(bodyweights), monthDays, packs };
   if (!state.clients.length) {
     return storageWarnings() + `<div class="empty"><h1>Welcome</h1>
       <p>No clients yet. Add your first client to start logging their sessions and body weight.</p>
@@ -622,6 +629,7 @@ function clientRow(c) {
     monthDays ? `${plural(monthDays, 'session')} in ${new Date().toLocaleDateString('en-GB', { month: 'short' })}`.replace(/ /g, '\u00a0') : '', // stays on one line
   ].filter(Boolean).join(' · ');
   const late = w && !c.archived && daysSinceDate(w.date) >= LATE_DAYS;
+  const pack = c.archived ? null : clientSummaries.packs?.get(c.id);
   // Swipe left: red Delete (asks before deleting). See "Swipe on set rows".
   return `<div class="swipe client-swipe" data-swipe="left" data-id="${esc(c.id)}">
     <button class="swipe-act swipe-delete" data-action="client-swipe-delete" data-id="${esc(c.id)}" tabindex="-1">Delete</button>
@@ -630,7 +638,7 @@ function clientRow(c) {
       <div class="row-title">${selected ? '<span class="dot" title="Selected"></span>' : ''}${esc(c.name)}${c.archived ? '<span class="badge grey">Archived</span>' : ''}</div>
       ${sub ? `<div class="row-sub">${sub}</div>` : ''}
     </div>
-    <div class="row-side"><span class="date${late ? ' late' : ''}">${w ? esc(relativeDate(w.date)) : 'No sessions'}</span></div>
+    <div class="row-side"><span class="date${late ? ' late' : ''}">${w ? esc(relativeDate(w.date)) : 'No sessions'}</span>${pack ? `<span class="pack-left${packTone(pack)}">${packLeftShort(pack)}</span>` : ''}</div>
     <span class="chev" aria-hidden="true">›</span>
   </a></div>`;
 }
@@ -684,6 +692,7 @@ async function viewClientProfile(id) {
       ${contact ? `<p class="small no-margin">${contact}</p>` : ''}
       ${c.notes ? `<p class="small muted${contact ? '' : ' no-margin'}">Coaching notes</p><p class="pre small no-margin">${esc(c.notes)}</p>` : ''}
     </div>` : ''}
+    ${packCardHtml(c, packStatus(c, workouts, todayStr()))}
     <a class="btn secondary block" href="#/bodyweight/new">Add body weight</a>
     <h2>Recent sessions</h2>
     ${workouts.length
@@ -750,6 +759,250 @@ async function deleteClient(id) {
   toast(`${c.name} deleted`);
   await go('#/clients');
   await afterChange('Client deleted');
+}
+
+// ===================================================================
+// Session packages (the counting is in packages.js)
+// ===================================================================
+
+const packTone = (st) => (st.out ? ' out' : st.low ? ' low' : '');
+// "7 left", "2 over"; and in full: "7 sessions left", "2 sessions over the package"
+const packLeftShort = (st) => (st.left >= 0 ? `${st.left}\u00a0left` : `${-st.left}\u00a0over`);
+const packLeftText = (st) => (st.left >= 0 ? `${plural(st.left, 'session')} left` : `${plural(-st.left, 'session')} over`);
+
+function packBarHtml(st) {
+  const { used, n } = st.current;
+  return `<svg class="pack-bar" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="pack-bar-bg" width="100" height="6"/><rect class="pack-bar-used" width="${Math.round((used / n) * 1000) / 10}" height="6"/></svg>`;
+}
+
+// "13 of 20 used", and any package already paid for after this one
+function packUsedText(st) {
+  const i = st.packs.indexOf(st.current);
+  const later = st.packs.slice(i + 1).reduce((n, p) => n + p.n, 0);
+  return `${st.current.used} of ${st.current.n} used${later ? ` · then ${later} more` : ''}`;
+}
+
+// Client profile: the number left, or a button to add the first package.
+function packCardHtml(c, st) {
+  if (!st) return `<button class="btn secondary block" data-action="pack-new" data-id="${esc(c.id)}">Add session package</button>`;
+  return `<a class="card pack-card${packTone(st)}" href="#/client/${encodeURIComponent(c.id)}/package">
+      <span class="pack-row"><span class="pack-big">${packLeftText(st)}</span><span class="chev" aria-hidden="true">›</span></span>
+      ${packBarHtml(st)}
+      <span class="pack-sub">${esc(packUsedText(st))}${st.out ? ' · time to renew' : ''}</span></a>`;
+}
+
+// Today: which session of the package this is, in one line.
+function packLineHtml(c, st) {
+  if (!st) return '';
+  const now = st.todayCounted ? st.days[0]?.no : st.next;
+  const text = now ? `Session ${now.no} of ${now.of}` : !st.out ? 'Package' : st.left < 0 ? 'Over the package' : 'Package used up';
+  return `<a class="pack-line${packTone(st)}" href="#/client/${encodeURIComponent(c.id)}/package">
+      <span>${text}</span><span class="pack-line-left">${packLeftShort(st)}${st.low || st.out ? ' · renew' : ''}</span><span class="chev" aria-hidden="true">›</span></a>`;
+}
+
+let packDaysShown = 30;
+let packDaysFor = null;
+
+// The whole record: packages bought, and every day that used a session (to settle any question).
+async function viewPackage(id) {
+  const c = state.clients.find((x) => x.id === id);
+  if (!c) return notFound('client');
+  if (state.selectedId !== id && !c.archived) await selectClient(id);
+  if (packDaysFor !== id) { packDaysFor = id; packDaysShown = 30; }
+  const st = packStatus(c, await db.getByClient('workouts', id), todayStr());
+  const back = `<a class="btn ghost block" href="#/client/${encodeURIComponent(id)}">Back to ${esc(c.name)}</a>`;
+  const head = `<h1>Package</h1><p class="subtitle">For ${esc(c.name)}</p>`;
+  const act = (action, label, cls) => `<button class="btn ${cls}" data-action="${action}" data-id="${esc(id)}">${label}</button>`;
+  if (!st) {
+    return `${head}<p>No package yet. Add one and Liftly counts it down: every day you log a set for ${esc(c.name)} uses one session.</p>
+      ${act('pack-new', 'Add session package', 'primary block')}${back}`;
+  }
+  const dayRows = st.days.slice(0, packDaysShown).map((d) => {
+    const side = d.no ? `${d.no.no}\u00a0/\u00a0${d.no.of}` : d.over ? 'Over' : '';
+    const inner = `<div class="row-main"><div class="row-title">${esc(formatDate(d.date))}</div>${d.missed ? '<div class="row-sub">Missed, counted</div>' : ''}</div>
+      <div class="row-side"><span class="date">${side}</span></div><span class="chev" aria-hidden="true">›</span>`;
+    return d.missed ? `<button class="row row-button" data-action="pack-unmiss" data-id="${esc(id)}" data-date="${d.date}">${inner}</button>`
+      : `<a class="row" href="#/day/${d.date}">${inner}</a>`;
+  }).join('');
+  const more = st.days.length - packDaysShown;
+  return `${head}
+    <div class="card pack-card${packTone(st)}">
+      <span class="pack-big">${packLeftText(st)}</span>
+      ${packBarHtml(st)}
+      <span class="pack-sub">${esc(packUsedText(st))}</span>
+    </div>
+    ${act('pack-renew', 'Renew', 'primary block')}
+    <div class="btn-row">${act('pack-missed', 'Missed session', 'secondary')}${act('pack-fix', 'Fix the count', 'secondary')}</div>
+    <h2>Sessions used</h2>
+    ${dayRows ? `<div class="list">${dayRows}</div>` : `<p class="muted">None since ${esc(formatDateShort(st.first))}. Every day with a logged set uses one.</p>`}
+    ${more > 0 ? '<button class="btn ghost block" data-action="pack-more">Show older sessions</button>' : ''}
+    ${st.adjust ? `<p class="hint">Set by hand: ${st.adjust > 0 ? `${plural(st.adjust, 'session')} used that ${st.adjust === 1 ? 'isn’t' : 'aren’t'} logged in Liftly` : `${plural(-st.adjust, 'logged session')} not counted`}.</p>` : ''}
+    <h2>Packages bought</h2>
+    <div class="list">${[...st.packs].reverse().map((p) => `<button class="row row-button" data-action="pack-edit" data-id="${esc(id)}" data-pack="${esc(p.id)}">
+        <div class="row-main"><div class="row-title">${plural(p.n, 'session')}</div><div class="row-sub">Bought ${esc(formatDateShort(p.date))}</div></div>
+        <div class="row-side"><span class="date">${p.used >= p.n ? 'Used up' : `${p.used} used`}</span></div><span class="chev" aria-hidden="true">›</span></button>`).join('')}</div>
+    ${back}`;
+}
+
+// ---------- The package sheet: add, renew, edit, missed session, fix the count ----------
+
+const PACK_TITLES = { new: 'Add session package', renew: 'Renew package', edit: 'Edit package', missed: 'Missed session', fix: 'Fix the count' };
+let packSheetSessions = []; // the client's sessions, for the live numbers in the sheet
+
+async function openPackSheet(clientId, mode, packId = null) {
+  const c = state.clients.find((x) => x.id === clientId);
+  if (!c) return;
+  packSheetSessions = await db.getByClient('workouts', clientId);
+  const today = todayStr();
+  const st = packStatus(c, packSheetSessions, today);
+  const entry = mode === 'edit' ? st?.packs.find((p) => p.id === packId) : null;
+  if ((mode === 'edit' && !entry) || (mode !== 'new' && !st)) { await render(); return; }
+  const n = entry?.n ?? (mode === 'renew' ? st.packs.at(-1).n : ''); // a renewal is usually the same size
+  const field = (label, input) => `<label class="field"><span>${label}</span>${input}<span class="field-error" aria-live="polite"></span></label>`;
+  const number = (name, value, extra = '') => `<input type="text" inputmode="numeric" name="${name}" value="${esc(value)}" maxlength="4" autocomplete="off" enterkeyhint="done"${extra}>`;
+  const sizeAndDate = () => `<div class="field"><label for="pack-n">Sessions</label>
+        <div class="pack-sizes">${commonSizes(state.clients).map((x) => `<button type="button" class="suggest" data-action="pack-size" data-n="${x}">${x}</button>`).join('')}${number('n', n, ' id="pack-n" placeholder="Other" aria-label="Number of sessions"')}</div>
+        <span class="field-error" aria-live="polite"></span></div>
+      ${field('Bought on', `<input type="date" name="date" value="${entry?.date || today}" max="${today}">`)}`;
+  const body = {
+    new: () => `${sizeAndDate()}${field('Sessions left now', number('left', ''))}`,
+    renew: sizeAndDate,
+    edit: sizeAndDate,
+    missed: () => `<p class="small">Uses one session although ${esc(c.name)} didn’t train, for example when they cancelled too late.</p>
+      ${field('Day', `<input type="date" name="date" value="${today}" min="${st.first}" max="${today}">`)}`,
+    fix: () => `<p class="small">Liftly counts ${packLeftText(st)}. If that’s wrong, enter the right number.</p>${field('Sessions left now', number('left', Math.max(0, st.left)))}`,
+  }[mode]();
+  closeOverlay();
+  overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
+    <form class="sheet set-sheet pack-sheet" role="dialog" aria-modal="true" aria-label="${PACK_TITLES[mode]}" data-form="pack" data-mode="${mode}" data-id="${esc(clientId)}" data-pack="${esc(packId || '')}" novalidate>
+      <div class="row-between"><h2 class="no-margin">${PACK_TITLES[mode]}</h2>
+        <button type="button" class="btn ghost small" data-action="close-overlay">Cancel</button></div>
+      ${body}
+      <p class="hint" id="pack-hint" aria-live="polite"></p>
+      <button type="submit" class="btn primary block">${{ new: 'Add package', renew: 'Renew', missed: 'Count it' }[mode] || 'Save'}</button>
+      ${mode === 'edit' ? '<button type="button" class="btn danger-outline block" data-action="pack-delete">Delete this package</button>' : ''}
+    </form>`;
+  document.body.classList.add('no-scroll');
+  updatePackSheet(overlayRoot.querySelector('form'));
+}
+
+// What the client's package would be after saving this sheet: { pack } or { problems: [[field, message]] }.
+function packFromSheet(form, c) {
+  const { mode } = form.dataset;
+  const today = todayStr();
+  const f = form.elements;
+  const old = c.pack || { bought: [], adjust: 0, missed: [] };
+  const pack = { bought: old.bought.map((b) => ({ ...b })), adjust: old.adjust || 0, missed: [...(old.missed || [])] };
+  const problems = [];
+  const date = f.date?.value;
+  if (f.date && !isDateStr(date)) problems.push(['date', 'Choose a date']);
+  else if (f.date && date > today) problems.push(['date', 'This day is in the future']);
+  if (mode === 'missed') {
+    const st = packStatus(c, packSheetSessions, today);
+    const day = !problems.length && st.days.find((d) => d.date === date);
+    if (day) problems.push(['date', day.missed ? 'This day is already counted as missed' : 'A session is logged on this day, so it already counts']);
+    else if (!problems.length && date < st.first) problems.push(['date', `Before the first package (${formatDateShort(st.first)})`]);
+    pack.missed.push(date);
+    pack.missed.sort();
+  } else if (mode === 'fix') {
+    const st = packStatus(c, packSheetSessions, today);
+    const left = readCount(f.left.value, 0, st.total);
+    if (left == null) problems.push(['left', `A whole number from 0 to ${st.total}`]);
+    else pack.adjust = adjustFor(st, left);
+  } else {
+    const n = readCount(f.n.value, 1, PACK_MAX);
+    if (n == null) problems.push(['n', f.n.value.trim() ? `A whole number from 1 to ${PACK_MAX}` : 'How many sessions?']);
+    if (mode === 'edit') {
+      const b = pack.bought.find((x) => x.id === form.dataset.pack);
+      if (b) { b.n = n; b.date = date; }
+    } else pack.bought.push({ id: newId(), n, date });
+    if (mode === 'renew' && !problems.length && date < packStatus(c, packSheetSessions, today).first) problems.push(['date', 'Before the first package. Check the date']);
+    if (mode === 'new' && !problems.length) {
+      const counted = packStatus({ ...c, pack }, packSheetSessions, today);
+      if (f.left.dataset.touched) {
+        const left = readCount(f.left.value, 0, n);
+        if (left == null) problems.push(['left', `A whole number from 0 to ${n}`]);
+        else pack.adjust = adjustFor(counted, left);
+      }
+    }
+  }
+  return problems.length ? { problems } : { pack };
+}
+
+// While typing: fill in "left now" from the logged sessions, and say what the result will be.
+function updatePackSheet(form) {
+  const c = state.clients.find((x) => x.id === form.dataset.id);
+  if (!c) return;
+  const { mode } = form.dataset;
+  const f = form.elements;
+  form.querySelectorAll('.pack-sizes .suggest').forEach((b) => b.classList.toggle('on', b.dataset.n === f.n?.value.trim()));
+  if (mode === 'new' && !f.left.dataset.touched) f.left.value = '';
+  const r = packFromSheet(form, c);
+  showPackProblems(form, r.problems || [], false);
+  const st = r.pack ? packStatus({ ...c, pack: r.pack }, packSheetSessions, todayStr()) : null;
+  let hint = '';
+  if (st && mode === 'new') {
+    if (!f.left.dataset.touched) f.left.value = String(Math.max(0, st.left));
+    const days = plural(st.days.length, 'session');
+    hint = `${st.days.length ? `Liftly has ${days} logged since ${formatDateShort(st.first)}.` : `No sessions logged since ${formatDateShort(st.first)}.`}${f.left.dataset.touched ? '' : ' Change “left now” if some were done before you used Liftly.'}`;
+  } else if (st && (mode === 'renew' || mode === 'edit')) hint = `After this: ${packLeftText(st)}.`;
+  form.querySelector('#pack-hint').textContent = hint;
+}
+
+// Messages under the boxes. Without `add` only clears the ones that are fixed (while typing).
+function showPackProblems(form, problems, add = true) {
+  for (const name of ['n', 'date', 'left']) {
+    const input = form.elements[name];
+    if (!input) continue;
+    const message = problems.find((p) => p[0] === name)?.[1] || '';
+    if (message && !add) continue;
+    input.closest('.field').querySelector('.field-error').textContent = message;
+    if (message) input.setAttribute('aria-invalid', 'true'); else input.removeAttribute('aria-invalid');
+  }
+}
+
+async function savePackSheet(form) {
+  const c = await db.get('clients', form.dataset.id);
+  if (!c) { closeOverlay(); return; }
+  const r = packFromSheet(form, c);
+  showPackProblems(form, r.problems || []);
+  if (r.problems) { form.elements[r.problems[0][0]].focus(); return; }
+  const what = { new: 'Package added', renew: 'Package renewed', edit: 'Package changed', missed: 'Missed session counted', fix: 'Count fixed' }[form.dataset.mode];
+  const { mode } = form.dataset;
+  await savePack(c, r.pack, what);
+  if (mode === 'new') await go(`#/client/${encodeURIComponent(c.id)}/package`);
+}
+
+// Saves the client's package (null = none), redraws, and says how many are left.
+async function savePack(c, pack, what) {
+  const next = { ...c, updatedAt: Date.now() };
+  if (pack) next.pack = pack; else delete next.pack;
+  await db.put('clients', next);
+  state.clients = await db.getAll('clients');
+  closeOverlay();
+  await render();
+  const st = packStatus(next, await db.getByClient('workouts', c.id), todayStr());
+  toast(st ? `${what} · ${packLeftText(st)}` : what);
+  await afterChange(`${what}: ${c.name}`, c.id);
+}
+
+async function deletePackEntry(form) {
+  const c = await db.get('clients', form.dataset.id);
+  const entry = c?.pack?.bought.find((b) => b.id === form.dataset.pack);
+  if (!entry) { closeOverlay(); await render(); return; }
+  const last = c.pack.bought.length === 1;
+  const ok = await confirmDialog('Delete this package?', `<p><strong>${plural(entry.n, 'session')}</strong>, bought ${esc(formatDateShort(entry.date))}.</p>
+    <p>${last ? `${esc(c.name)} will have no package, so nothing is counted.${c.pack.missed?.length ? ` ${plural(c.pack.missed.length, 'missed session')} will be forgotten too.` : ''}` : 'Use this only if it was added by mistake. Used-up packages can stay.'}
+    Logged sessions are not touched.</p>`, 'Delete package', true);
+  if (!ok) return;
+  await savePack(c, last ? null : { ...c.pack, bought: c.pack.bought.filter((b) => b !== entry) }, 'Package deleted');
+}
+
+async function removeMissed(clientId, date) {
+  const c = await db.get('clients', clientId);
+  if (!c?.pack?.missed?.includes(date)) { await render(); return; }
+  if (!(await confirmDialog('Give this session back?', `<p>${esc(formatDate(date))} was counted as missed. ${esc(c.name)} gets the session back.</p>`, 'Give it back'))) return;
+  await savePack(c, { ...c.pack, missed: c.pack.missed.filter((d) => d !== date) }, 'Session given back');
 }
 
 // ===================================================================
@@ -872,7 +1125,7 @@ async function viewDay(date) {
     </header>
     ${dayWeekHtml(date, trained, today)}
     ${await draftNotices(c.id)}
-    ${isToday ? coachNoteHtml(c) : ''}
+    ${isToday ? coachNoteHtml(c) + packLineHtml(c, packStatus(c, sessions, today)) : ''}
     ${startFirst ? startHtml : ''}
     ${statsHtml}
     ${st?.live ? `<button class="btn primary block end-btn" data-action="end-session"><span class="live-dot" aria-hidden="true"></span>End session</button>
@@ -3671,6 +3924,16 @@ const actions = {
     if (row?.isConnected) setRowOffset(row, 0); // kept: close the row again
   },
   'plan-copy': (el) => openCopyPlan(el.dataset.id),
+  // Session packages
+  'pack-new': (el) => openPackSheet(el.dataset.id, 'new'),
+  'pack-renew': (el) => openPackSheet(el.dataset.id, 'renew'),
+  'pack-edit': (el) => openPackSheet(el.dataset.id, 'edit', el.dataset.pack),
+  'pack-missed': (el) => openPackSheet(el.dataset.id, 'missed'),
+  'pack-fix': (el) => openPackSheet(el.dataset.id, 'fix'),
+  'pack-size': (el) => { const f = el.closest('form'); f.elements.n.value = el.dataset.n; updatePackSheet(f); },
+  'pack-delete': (el) => deletePackEntry(el.closest('form')),
+  'pack-unmiss': (el) => removeMissed(el.dataset.id, el.dataset.date),
+  'pack-more': async () => { packDaysShown += 30; await render(); },
   'swipe-repeat': (el) => { openRow = null; return swipeRepeat(el.closest('.swipe')); },
   'reload-app': async () => {
     // Nothing typed may be lost by reloading:
@@ -3697,7 +3960,7 @@ const actions = {
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
 const SLOW_ACTIONS = new Set(['cloud-on', 'cloud-confirm', 'cloud-now', 'cloud-off', 'cloud-restore', 'cloud-pick', 'end-session', 'save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
-  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'client-swipe-delete', 'plan-copy', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
+  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'client-swipe-delete', 'plan-copy', 'pack-new', 'pack-renew', 'pack-edit', 'pack-missed', 'pack-fix', 'pack-delete', 'pack-unmiss', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
 
 async function onClick(e) {
   // The click that ends a swipe is not a tap. A tap on an open row's set closes the row.
@@ -3741,6 +4004,9 @@ function onInput(e) {
     document.getElementById('plan-suggestions').innerHTML = planSuggestionsHtml(planEdit);
   } else if (el.id === 'day-search') {
     document.getElementById('day-suggestions').innerHTML = daySuggestionsHtml(dayKnown, el.value);
+  } else if (el.form?.dataset.form === 'pack') {
+    if (el.name === 'left') el.dataset.touched = '1'; // typed by hand: no longer filled in for them
+    updatePackSheet(el.form);
   } else if (el.id === 'bw-weight') {
     showBodyWeightError(el, bodyWeightError(el.value, false));
   } else if (logger && el.dataset.field) {
@@ -3791,6 +4057,7 @@ async function onSubmit(e) {
     else if (form.dataset.form === 'set-sheet') await saveSetSheet(form);
     else if (form.dataset.form === 'copy-plan') await copyPlan(form);
     else if (form.dataset.form === 'cloud-code') await submitCloudCode(form);
+    else if (form.dataset.form === 'pack') await savePackSheet(form);
   } catch (err) {
     console.error(err);
     await alertDialog('Couldn’t save', `<p>${esc(err.message)}</p>`);

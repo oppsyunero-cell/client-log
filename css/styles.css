@@ -725,3 +725,31 @@ body.form-screen .client-bar { display: none; }
 /* Screens that start without a title: keep clear of the gear */
 main > .notice:first-child { margin-top: 56px; }
 .empty .welcome-restore + .btn + p { margin-top: 14px; }
+
+/* =========================================================
+   Session packages (v2.2)
+   ========================================================= */
+.pack-left { color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.low, .pack-left.low, .pack-card.low .pack-big, .pack-line.low .pack-line-left { color: var(--yellow); font-weight: 600; }
+.out, .pack-left.out, .pack-card.out .pack-big, .pack-line.out .pack-line-left { color: var(--red); font-weight: 600; }
+.pack-card, .pack-card.low, .pack-card.out, .pack-line, .pack-line.low, .pack-line.out { color: var(--text); font-weight: 400; }
+.pack-card { display: flex; flex-direction: column; gap: 10px; }
+.pack-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pack-big { font-size: 26px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.pack-bar { display: block; width: 100%; height: 6px; border-radius: 3px; }
+.pack-bar-bg { fill: var(--card-3); }
+.pack-bar-used { fill: var(--accent); }
+.pack-card.low .pack-bar-used { fill: var(--yellow); }
+.pack-card.out .pack-bar-used { fill: var(--red); }
+.pack-sub { color: var(--muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+.pack-line { display: flex; align-items: center; gap: 10px; min-height: 48px; margin: 10px 0; padding: 0 16px; border-radius: 14px; background: var(--card);
+  text-decoration: none; font-size: 16px; font-variant-numeric: tabular-nums; }
+.pack-line > span:first-child { flex: 1; min-width: 0; }
+.pack-line-left { color: var(--muted); white-space: nowrap; }
+.pack-sizes { display: flex; gap: 8px; align-items: center; }
+.pack-sizes .suggest { flex: 1; min-width: 0; min-height: 48px; padding: 0; }
+.pack-sizes .suggest.on { background: var(--accent); color: #000; }
+.pack-sizes input { flex: 1.5; min-width: 0; text-align: center; }
+.pack-sheet .field > .field-error { color: var(--red); font-size: 14px; font-weight: 600; margin: 4px 0 0; }
+.pack-sheet .field > .field-error:empty { display: none; }
+.row.row-button + .row, .row + .row.row-button { border-top: 0.5px solid var(--line); }

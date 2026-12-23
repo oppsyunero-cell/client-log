@@ -20,6 +20,7 @@ import * as db from './db.js';
 import { isDateStr, todayStr, daysSinceTimestamp } from './util.js';
 import { UNITS } from './units.js';
 import { REST_DEFAULT, REST_DEFAULT_CHOICES } from './timer.js';
+import { validPack } from './packages.js';
 
 const validRestDefault = (s) => (REST_DEFAULT_CHOICES.includes(s) ? s : null);
 
@@ -201,6 +202,7 @@ export function validateBackup(obj) {
     for (const f of ['goal', 'phone', 'email', 'notes']) {
       if (!isOptText(c[f])) add(`${where} has an invalid ${f}.`);
     }
+    if (c.pack != null && !validPack(c.pack)) add(`${where} has an invalid session package.`); // optional: older files have none
     if (c.archived != null && typeof c.archived !== 'boolean') add(`${where} has an invalid archived flag.`);
   });
 
