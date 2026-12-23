@@ -14,8 +14,6 @@
 import { sendPush } from './webpush.js';
 import { handleVault, BackupVault } from './vault.js';
 
-export { BackupVault };
-
 const MAX_DELAY_MS = 30 * 60 * 1000; // a rest longer than 30 minutes isn't scheduled
 const PUSH_HOSTS = /^https:\/\/([a-z0-9-]+\.)*(push\.apple\.com|googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)\//;
 
@@ -49,7 +47,7 @@ export default {
     const headers = cors(origin, env.ALLOWED_ORIGINS || '');
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
-    if (url.pathname === '/health') return json({ ok: true, ready: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), backup: Boolean(env.VAULT) }, 200, headers);
+    if (url.pathname === '/health') return json({ ok: true, ready: Boolean(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_KEY), backup: true }, 200, headers);
     if (request.method !== 'POST') return json({ error: 'POST only' }, 405, headers);
     if (headers['Access-Control-Allow-Origin'] === 'null') return json({ error: 'origin not allowed' }, 403, headers);
 
@@ -80,11 +78,15 @@ export default {
 };
 
 // One per phone: holds at most one pending rest alert.
+// Also one per cloud backup (objects named "vault:…"): those requests go to vault.js.
 export class RestPush {
   constructor(state, env) { this.state = state; this.env = env; }
 
+  get vault() { return (this.backup ??= new BackupVault(this.state, this.env)); }
+
   async fetch(request) {
     const path = new URL(request.url).pathname;
+    if (path.startsWith('/vault/')) return this.vault.fetch(request);
     if (path === '/schedule') {
       const job = await request.json();
       await this.state.storage.put('job', job);
@@ -100,6 +102,7 @@ export class RestPush {
   }
 
   async alarm() {
+    if ((await this.state.storage.get('token')) != null) return this.vault.alarm(); // a cloud backup: daily tidy-up
     const job = await this.state.storage.get('job');
     await this.state.storage.delete('job');
     if (!job || Date.now() - job.endsAt > 2 * 60 * 1000) return; // nothing to send, or too late to be useful

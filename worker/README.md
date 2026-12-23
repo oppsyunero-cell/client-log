@@ -10,6 +10,9 @@ On the PC, in PowerShell:
 cd $HOME\Documents\client-log; git pull; cd worker; npx.cmd wrangler deploy
 ```
 
+No PC at hand? `npm run build` makes one file, `dist/index.js` (kept in the repo); paste it over the code in
+Cloudflare → Workers → liftly-push → **Edit code** → **Deploy**. Keys and settings are kept.
+
 Check: https://liftly-push.oppsyunero.workers.dev/health → `{"ok":true,"ready":true,"backup":true}`.
 
 ## Cloud backup (`src/vault.js`)
@@ -79,7 +82,7 @@ Test: log a set, leave the app (go to the home screen), wait for the rest to end
 ## Files
 
 - `src/index.js` — the Worker (`/schedule`, `/cancel`, `/health`) and the `RestPush` Durable Object
-- `src/vault.js` — encrypted cloud backup: `/vault/*` and the `BackupVault` Durable Object
+- `src/vault.js` — encrypted cloud backup: `/vault/*` (stored in the same `RestPush` Durable Object class, under names starting with `vault:`)
 - `src/webpush.js` — Web Push encryption (RFC 8291) and VAPID (RFC 8292) with built-in WebCrypto;
   checked against the RFC 8291 worked example byte for byte
 - `scripts/vapid-keys.mjs` — makes the key pair

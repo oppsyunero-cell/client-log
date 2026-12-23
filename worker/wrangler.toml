@@ -11,15 +11,7 @@ VAPID_SUBJECT = "https://oppsyunero-cell.github.io/client-log/"
 name = "REST"
 class_name = "RestPush"
 
-[[durable_objects.bindings]]
-name = "VAULT"
-class_name = "BackupVault"
-
 # SQLite-backed Durable Objects work on the Workers Free plan.
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RestPush"]
-
-[[migrations]]
-tag = "v2"
-new_sqlite_classes = ["BackupVault"]

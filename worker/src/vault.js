@@ -1,5 +1,9 @@
 // Encrypted cloud backup: one Durable Object ("vault") per recovery code.
 //
+// Vaults live in the same Durable Object class as the rest alerts (RestPush in index.js), under names that
+// start with "vault:". That way the service needs no second storage type, and can be updated from
+// Cloudflare's website as well as with wrangler. DON'T move them to another class: storage doesn't move along.
+//
 // The phone encrypts everything BEFORE sending it. This service only ever holds:
 //   - the vault's address and a hash of its access token (both made from the recovery code on the phone,
 //     one-way: neither can be turned back into the code or the encryption key)
@@ -45,9 +49,10 @@ export function expired(rows, now) {
   return drop;
 }
 
+const vaultStub = (env, name) => env.REST.get(env.REST.idFromName(`vault:${name}`));
+
 // Called by the Worker for POST /vault/save | list | get | delete.
 export async function handleVault(action, data, env, reply) {
-  if (!env.VAULT) return reply({ error: 'not set up' }, 503);
   if (!['save', 'list', 'get', 'delete'].includes(action)) return reply({ error: 'not found' }, 404);
   if (!isVault(data?.vault) || !isToken(data?.token)) return reply({ error: 'bad request' }, 400);
   if (action === 'save') {
@@ -56,18 +61,19 @@ export async function handleVault(action, data, env, reply) {
     if (typeof data.label !== 'string' || data.label.length > MAX_LABEL || !B64.test(data.label)) return reply({ error: 'bad label' }, 400);
   }
   if (action === 'get' && !Number.isInteger(data.id)) return reply({ error: 'bad request' }, 400);
-  const stub = env.VAULT.get(env.VAULT.idFromName(data.vault));
-  const res = await stub.fetch(`https://do/${action}`, { method: 'POST', body: JSON.stringify(data) });
+  const stub = vaultStub(env, data.vault);
+  const res = await stub.fetch(`https://do/vault/${action}`, { method: 'POST', body: JSON.stringify(data) });
   return reply(await res.json(), res.status);
 }
 
 const answer = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 
+// Does the work inside a vault's Durable Object. RestPush passes it every /vault/ request, and its alarm.
 export class BackupVault {
   constructor(state, env) { this.state = state; this.env = env; this.sql = state.storage.sql; }
 
   async fetch(request) {
-    const action = new URL(request.url).pathname.slice(1);
+    const action = new URL(request.url).pathname.slice('/vault/'.length);
     const body = await request.json();
     if (action === 'register' || action === 'unregister') return this.registry(action, body.vault);
 
@@ -75,8 +81,7 @@ export class BackupVault {
     const saved = await this.state.storage.get('token');
     if (saved == null) {
       if (action !== 'save') return answer({ error: 'no backup' }, 404);
-      const reg = this.env.VAULT.get(this.env.VAULT.idFromName('registry'));
-      const ok = await reg.fetch('https://do/register', { method: 'POST', body: JSON.stringify({ vault: body.vault }) });
+      const ok = await vaultStub(this.env, 'registry').fetch('https://do/vault/register', { method: 'POST', body: JSON.stringify({ vault: body.vault }) });
       if (!ok.ok) return answer({ error: 'full' }, 507);
       this.sql.exec('CREATE TABLE IF NOT EXISTS versions (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, size INTEGER NOT NULL, label TEXT NOT NULL)');
       this.sql.exec('CREATE TABLE IF NOT EXISTS chunks (version INTEGER NOT NULL, n INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY (version, n))');
@@ -124,8 +129,7 @@ export class BackupVault {
   async wipe(vault) {
     await this.state.storage.deleteAlarm();
     await this.state.storage.deleteAll();
-    const reg = this.env.VAULT.get(this.env.VAULT.idFromName('registry'));
-    await reg.fetch('https://do/unregister', { method: 'POST', body: JSON.stringify({ vault }) });
+    await vaultStub(this.env, 'registry').fetch('https://do/vault/unregister', { method: 'POST', body: JSON.stringify({ vault }) });
     return answer({ ok: true });
   }
 

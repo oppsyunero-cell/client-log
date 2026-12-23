@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "esbuild src/index.js --bundle --format=esm --minify --charset=ascii --target=es2022 --outfile=dist/index.js",
     "deploy": "wrangler deploy",
     "keys": "node scripts/vapid-keys.mjs",
     "test": "node test/webpush.test.mjs && node test/worker.test.mjs && node test/vault.test.mjs"
