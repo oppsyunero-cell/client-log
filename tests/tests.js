@@ -12,8 +12,8 @@ import { isDateStr, relativeDate, foldText } from '../js/util.js';
 import { makeCode, readCode, keysFor, seal, unseal } from '../js/cloud.js';
 import { packStatus, adjustFor, readCount, commonSizes, validPack } from '../js/packages.js';
 import {
-  latestWorkout, repeatWorkoutData, workoutVolume, groupByMonth, monthStats, weekStrip, weekStart,
-  exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, startFromPlan, addSetToToday,
+  workoutVolume, groupByMonth, monthStats,
+  exerciseKey, loggedExercises, lastDone, exerciseHistory, compareLatest, addSetToToday,
   unusualSets, previousSets, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines, sessionStatus, SESSION_IDLE_MS, planHistory,
 } from '../js/workouts.js';
 import { suggestExercises, EXERCISE_LIBRARY } from '../js/exercises.js';
@@ -301,27 +301,6 @@ await test('Number boxes: huge numbers are rejected (never saved as "infinity")'
   assert(!parseNumberInput('99999.5').ok, 'large decimal rejected');
 });
 
-// --- Repeat last workout ---
-
-await test('Repeat last workout: picks the most recent and makes an independent copy', () => {
-  const data = sampleData('r');
-  const older = { ...data.workouts[0], id: 'old', date: '2026-11-01' };
-  const sameDayEarlier = { ...data.workouts[0], id: 'early', date: '2026-12-04', createdAt: 10 };
-  const sameDayLater = { ...data.workouts[0], id: 'late', date: '2026-12-04', createdAt: 20, note: 'Heavy day' };
-  const last = latestWorkout([older, sameDayLater, sameDayEarlier]);
-  assert(last.id === 'late', 'latest date, then the one saved last');
-  const copy = repeatWorkoutData(last, '2026-12-06');
-  assert(copy.date === '2026-12-06', 'date is today');
-  assert(copy.note === '', 'note starts empty');
-  assert(copy.unit === last.unit, 'same unit');
-  assert(!('id' in copy) && !('clientId' in copy), 'not linked to the old workout');
-  assertEqual(copy.exercises, last.exercises, 'same exercises, sets, reps and weights');
-  copy.exercises[0].sets[0].weight = 999;
-  copy.exercises[0].name = 'Changed';
-  assert(last.exercises[0].sets[0].weight === 100 && last.exercises[0].name === 'Squat', 'original unchanged');
-  assert(latestWorkout([]) === null, 'no workouts -> nothing to repeat');
-});
-
 // --- Restyle: list dates, volume, month groups, stats, week strip ---
 
 await test('Short relative dates: Today, Yesterday, 3d ago, 2w ago', () => {
@@ -359,22 +338,6 @@ await test('Stats count only this calendar month', () => {
   assertEqual(monthStats(ws, 'kg', now), { sessions: 2, sets: 3, volume: 1500 });
   const withFuture = [...ws, { date: '2026-12-20', unit: 'kg', exercises: [{ name: 'D', sets: [{ reps: 3, weight: 200 }] }] }];
   assertEqual(monthStats(withFuture, 'kg', now), { sessions: 2, sets: 3, volume: 1500 }, 'future-dated workout not counted yet');
-});
-
-await test('Week strip: Monday to Sunday, marks trained days, steps back by week', () => {
-  const now = new Date(2026, 11, 6); // a Sunday
-  assert(weekStart(now).getDate() === 30 && weekStart(now).getMonth() === 10, 'week starts Mon 30 Nov');
-  const days = weekStrip([{ date: '2026-12-01' }, { date: '2026-12-06' }, { date: '2026-11-24' }], 0, now);
-  assertEqual(days.map((d) => d.date), ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06']);
-  assertEqual(days.map((d) => d.trained), [false, true, false, false, false, false, true]);
-  assert(days[6].today && !days[5].today, 'today marked');
-  const lastWeek = weekStrip([{ date: '2026-11-24' }], -1, now);
-  assert(lastWeek[0].date === '2026-11-23' && lastWeek[1].trained, 'previous week');
-  const monday = weekStrip([], 0, new Date(2026, 11, 7));
-  assert(monday[0].date === '2026-12-07' && monday[0].today && monday[1].future, 'on a Monday the week starts today');
-  const ahead = weekStrip([{ date: '2026-12-09' }], 0, new Date(2026, 11, 7));
-  assert(ahead[2].future && !ahead[2].trained, 'a future-dated workout is not marked or counted as trained');
-  assert(ahead.filter((d) => d.trained).length === 0, 'session-day count excludes future dates');
 });
 
 // --- Automatic snapshots and backup reminders ---
@@ -702,28 +665,6 @@ await test('Compared to previous: sets, reps, volume, weight per rep with change
   assert(compareLatest([{ ...history[0], date: '2026-12-25' }, history[1]], 'kg', '2026-12-06') === null, 'future session not compared');
   const zero = compareLatest([history[0], { sessionId: 'z', date: '2026-11-01', unit: 'kg', sets: [{ reps: 5, weight: null }] }], 'kg', '2026-12-06');
   assert(zero.volume.pct === null && zero.volume.dir === 'up' && zero.perRep.diff === null, 'no % from zero; no per-rep without weights');
-});
-
-await test('Start this workout: exercises in order, last time\'s numbers as grey hints only', () => {
-  const plan = { id: 'p', clientId: 'c', name: 'Push', exercises: ['Bench press', 'Dips', 'Overhead press'] };
-  const sessions = [
-    S('a', '2026-11-20', 'lb', [{ name: 'Overhead Press', sets: [{ reps: 8, weight: 50 }] }], 1),
-    S('b', '2026-12-01', 'kg', [{ name: 'bench press', sets: [{ reps: 8, weight: 60 }, { reps: 6, weight: 62.5 }] }], 2),
-    S('c', '2026-12-30', 'kg', [{ name: 'Dips', sets: [{ reps: 99, weight: 99 }] }], 3), // future: ignored
-  ];
-  const d = startFromPlan(plan, sessions, '2026-12-06', 'lb');
-  assert(d.date === '2026-12-06' && d.fromPlan === 'Push' && d.note === '', 'dated today');
-  assert(d.unit === 'kg', 'unit of the most recent earlier session');
-  assertEqual(d.exercises.map((e) => e.name), plan.exercises, 'same order');
-  assertEqual(d.exercises[0].sets, [
-    { reps: null, weight: null, hint: { reps: 8, weight: 60 } },
-    { reps: null, weight: null, hint: { reps: 6, weight: 62.5 } },
-  ], 'boxes are EMPTY; last time is only a hint (so typing can never add to an old number)');
-  assertEqual(d.exercises[1].sets, [{ reps: null, weight: null }], 'never done: one empty set, no hint');
-  assertEqual(d.exercises[2].sets, [{ reps: null, weight: null, hint: { reps: 8, weight: 22.7 } }], 'other unit converted (50 lb = 22.7 kg)');
-  assert(d.exercises.every((e) => e.planned), 'marked as coming from the workout');
-  d.exercises[0].sets[0].hint.reps = 1;
-  assert(sessions[1].exercises[0].sets[0].reps === 8, 'a copy: the old session is unchanged');
 });
 
 await test('Typo check: more than 3× or less than 1/3 of last time is flagged', () => {

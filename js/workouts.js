@@ -3,31 +3,6 @@
 import { convert } from './units.js';
 import { todayStr, parseDate } from './util.js';
 
-// The client's most recent workout: latest date, and if two share a date, the one saved last.
-export function latestWorkout(workouts) {
-  let best = null;
-  for (const w of workouts) {
-    if (!best || w.date > best.date || (w.date === best.date && (w.createdAt || 0) > (best.createdAt || 0))) best = w;
-  }
-  return best;
-}
-
-// A new, unsaved workout that copies the exercises, sets, reps and weights of an
-// earlier one. The date becomes today and the note starts empty.
-// It's a full copy, so changing it never changes the original workout.
-export function repeatWorkoutData(workout, today) {
-  return {
-    date: today,
-    unit: workout.unit,
-    note: '',
-    repeatedFrom: workout.date,
-    exercises: workout.exercises.map((e) => ({
-      name: e.name,
-      sets: e.sets.map((s) => ({ reps: s.reps, weight: s.weight })),
-    })),
-  };
-}
-
 export function setCount(workout) {
   return workout.exercises.reduce((n, e) => n + e.sets.length, 0);
 }
@@ -71,28 +46,6 @@ export function monthStats(workouts, unit, now = new Date()) {
     sets: inMonth.reduce((n, w) => n + setCount(w), 0),
     volume: inMonth.reduce((v, w) => v + workoutVolume(w, unit), 0),
   };
-}
-
-// The Monday that starts the week containing `date`.
-export function weekStart(date) {
-  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return d;
-}
-
-// Seven days (Mon–Sun) for the week strip. offset 0 = this week, -1 = last week...
-export function weekStrip(workouts, offset = 0, now = new Date()) {
-  const start = weekStart(now);
-  start.setDate(start.getDate() + offset * 7);
-  const trained = new Set(workouts.map((w) => w.date));
-  const today = todayStr(now);
-  return Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
-    const date = todayStr(d);
-    const future = date > today;
-    // A workout dated in the future (possible if a date is typed ahead) is not shown or counted as trained yet.
-    return { date, letter: 'MTWTFSS'[i], day: d.getDate(), trained: !future && trained.has(date), today: date === today, future };
-  });
 }
 
 // ===================================================================
@@ -196,47 +149,6 @@ export function compareLatest(history, unit, today = todayStr()) {
 }
 
 const roundTo = (v, decimals) => Math.round(v * 10 ** decimals) / 10 ** decimals;
-
-// A new, unsaved session started from a saved workout plan: its exercises in order,
-// each with one EMPTY set per set done last time. Last time's numbers are kept as a
-// `hint` (shown greyed out in the boxes), never as real values: an empty box saves nothing,
-// and typing never adds to an old number. (No history: one empty set without a hint.)
-// Uses the unit of the most recent of those earlier sessions, so copied numbers stay exact
-// (any in the other unit are converted, to 1 decimal place).
-export function startFromPlan(plan, sessions, today, fallbackUnit) {
-  const past = pastSessions(sessions, today).sort(newestFirst);
-  const lastFor = (name) => {
-    const key = exerciseKey(name);
-    for (let i = 0; i < past.length; i++) {
-      const sets = past[i].exercises.filter((e) => exerciseKey(e.name) === key).flatMap((e) => e.sets);
-      if (sets.length) return { unit: past[i].unit, sets, age: i }; // age 0 = the newest session
-    }
-    return null;
-  };
-  const found = plan.exercises.map(lastFor);
-  const newest = found.filter(Boolean).sort((a, b) => a.age - b.age)[0];
-  const unit = newest ? newest.unit : fallbackUnit;
-  return {
-    date: today,
-    unit,
-    note: '',
-    fromPlan: plan.name,
-    exercises: plan.exercises.map((name, i) => ({
-      name,
-      planned: true, // from the workout: left out on save if nothing was entered
-      sets: found[i]
-        ? found[i].sets.map((s) => ({
-          reps: null,
-          weight: null,
-          hint: {
-            reps: s.reps,
-            weight: s.weight == null ? null : (found[i].unit === unit ? s.weight : roundTo(convert(s.weight, found[i].unit, unit), 1)),
-          },
-        }))
-        : [{ reps: null, weight: null }],
-    })),
-  };
-}
 
 // Adds one set of an exercise to today's session for this client. Returns the session to save:
 // today's existing session (the most recently created) with the set added, or a new session.

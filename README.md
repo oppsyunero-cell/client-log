@@ -11,14 +11,14 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 ## Names in the app
 
 - **Workout**: a saved plan for a client, such as Push, Pull or Legs. Tap **Start this workout** to go through its exercises one at a time.
-- **Session**: one day’s logged training. You don’t create it: every set you log for a client on a day forms that day’s session. The green **Today** button opens it.
+- **Session**: one day’s logged training. You don’t create it: every set you log for a client on a day forms that day’s session. The **Today** tab opens it.
 
 ## Logging at the gym
 
 - Each exercise has its own screen: today’s sets at the top, earlier days below with **Compared to previous**.
 - Tap the big green **+** to log a set (reps and weight; last set’s numbers show as grey hints; **Same as last time** copies them). It is saved straight away, with the time.
 - Tap a set to change or delete it. **Next exercise ›** and **‹ Previous** move through the workout.
-- **Swipe a set** left for red **Delete** (deleted at once, with **Undo** for 5 seconds) or right for green **Repeat** (logs the same set again today and starts the rest timer). A short swipe shows the button; a long swipe does it straight away.
+- **Swipe a set** left for red **Delete** (deleted at once, with **Undo** for 5 seconds) or right for green **Repeat** (logs the same set again today, note included, and starts the rest timer; **Remove note** takes the copied note off). A short swipe shows the button; a long swipe does it straight away.
 - A **rest timer** starts after each set at the **Default rest time** (Settings; 60 s unless changed), for every exercise. Tap the timer for −15 / +15 and other lengths; these change only the current rest. It keeps correct time if the phone locks, and beeps when it ends **only while the app is open**: iPhone doesn’t let web apps alert you when they are closed or the screen is locked.
 - To change a session’s date or note, or log a past day, use **Edit session** / **Log a past day** (the full form).
 
@@ -44,8 +44,8 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 
 - **Back up now** (main screen or Settings) → in the share sheet choose **Save to Files** → pick a private folder (e.g. iCloud Drive → "Client Log Backups") → Save.
   If iPhone says it was cancelled, the app asks "Did you save the file?". Answer honestly: Last backup only updates on Yes.
-  If the share sheet doesn't work, use **Download backup file** in Settings.
-- **Automatic snapshots:** the app also saves a snapshot inside itself after every change (client, session, workout or body weight) and keeps the last 10 (Settings → **Restore a snapshot**). They protect against mistakes, not against losing the phone, so keep making backup files.
+  If the share sheet doesn't open, the app offers a normal download instead.
+- **Automatic snapshots:** the app also saves a snapshot inside itself after every change (client, session, workout or body weight) and keeps the last 10 (Settings → **Undo a mistake**). They protect against mistakes, not against losing the phone, so keep making backup files.
 - The file is named `client-log-backup-YYYY-MM-DD.json`. It contains client names, contact details, notes, sessions, workouts and body weight. **It is not encrypted.** Don't email it or send it in chat apps.
 - Settings shows **"Last backup: X days ago"** (no reminders while cloud backup is working). It turns orange after 10 changes or 7 days, whichever comes first, and the app reminds you.
 - **Import:** Settings → **Import backup…** → choose the file. The app checks the whole file first, saves your current data, then replaces everything in one go. If anything is wrong, nothing changes.

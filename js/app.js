@@ -25,7 +25,7 @@ import {
   REST_DEFAULT, REST_DEFAULT_CHOICES, REST_CHOICES, startRest, remainingMs, fractionLeft, adjustRest, setRestLength, fmtCountdown, fmtRest,
 } from './timer.js';
 import {
-  workoutVolume, groupByMonth, monthStats, weekStrip, setCount,
+  workoutVolume, groupByMonth, monthStats, setCount,
   exerciseKey, loggedExercises, lastDone, exerciseHistory, planHistory, compareLatest, addSetToToday, sessionStatus, SESSION_IDLE_MS,
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
 } from './workouts.js';
@@ -33,9 +33,7 @@ import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.j
 import { packStatus, adjustFor, readCount, commonSizes, PACK_MAX } from './packages.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '2.2.0';
-let viewportInfo = ''; // screen sizes the phone reports (see watchViewport)
-let wideInfo = ''; // the last thing found wider than the screen (see findTooWide), shown in Settings
+const APP_VERSION = '2.3.0';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -60,13 +58,11 @@ const state = {
   persist: 'unknown', // true | false | 'unsupported'
   search: '',
   showArchived: false,
-  weekOffset: 0,         // week strip on Progress: 0 = this week, -1 = last week...
   reorderPlans: false,   // Workouts tab: showing the up/down buttons
   reorderedFor: null,    // client whose workouts were reordered but not yet recorded as a change
 };
 
 let logger = null;       // the session currently being logged
-let pendingRepeat = null; // a pre-filled session (repeat, or from a workout) waiting to open in the logger
 let planEdit = null;     // the workout plan currently being edited
 let draftTimer = null;
 let clientSummaries = null;
@@ -81,7 +77,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v38';
+const APP_BUILD = 'client-log-v39';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -166,7 +162,6 @@ async function loadState() {
   state.changesSinceBackup = await db.getMeta('changesSinceBackup', await db.getMeta('workoutsSinceBackup', 0));
   state.lastSetAt = await db.getMeta('lastSetAt', null);
   soundPrefs.sound = (await db.getMeta('timerSound', true)) !== false; // this phone only, not in backups
-  lastAlert = await db.getMeta('lastAlert', null);
   soundPrefs.warn = (await db.getMeta('restWarn', true)) !== false;
   pushState.sub = await db.getMeta('pushSub', null); // this phone only, not in backups
   Object.assign(cloud, await db.getMeta('cloudBackup', {})); // this phone only, not in backups (holds the recovery code)
@@ -319,8 +314,8 @@ async function endSession() {
 }
 
 // The bar above the tabs: current client on the left, and the pink pill on the right.
-// The pill says "Today" (log sets for today), "End 12:34" while a session is running,
-// or "Save" while the full session form is open.
+// The pill says "End 12:34" while a session is running, or "Save" while the full session form is open;
+// otherwise it is hidden.
 function updateDock() {
   const c = selectedClient();
   clientSwitch.innerHTML = c
@@ -328,28 +323,16 @@ function updateDock() {
     : `<span class="avatar" aria-hidden="true">?</span><span class="name none">Choose a client</span>${CHEVRONS}`;
   const running = !logger && c && live?.live && live.clientId === c.id;
   dockAction.classList.toggle('live', !!running);
+  dockAction.hidden = !logger && !running; // nothing to end or save: the Today tab is right below
   if (logger) {
     dockAction.textContent = 'Save';
+    dockAction.removeAttribute('aria-label');
     dockAction.dataset.action = 'save-workout';
   } else if (running) {
     dockAction.innerHTML = `<span class="live-dot" aria-hidden="true"></span>End <span class="live-clock">${fmtClock(Date.now() - live.startedAt)}</span>`;
     dockAction.dataset.action = 'end-session';
     dockAction.setAttribute('aria-label', 'End the session');
-  } else {
-    dockAction.removeAttribute('aria-label');
-    dockAction.textContent = 'Today';
-    dockAction.dataset.action = 'log-workout';
   }
-}
-
-// Green "Today" pill: today's exercises for the current client (pick or add one to log sets).
-async function logWorkout() {
-  if (!selectedClient()) {
-    openSwitcher();
-    toast('Choose a client first');
-    return;
-  }
-  await go(`#/day/${todayStr()}`);
 }
 
 // ===================================================================
@@ -416,7 +399,8 @@ async function render() {
         else if (parts[2] === 'ex') view = await viewPlanExercise(parts[1], Number(parts[3]));
         else view = await viewPlan(parts[1]);
         break;
-      case 'exercises': tab = 'workouts'; view = await viewAllExercises(); break;
+      case 'exercises': // old address
+        history.replaceState(null, '', '#/progress/exercises'); tab = 'progress'; view = await viewProgress('exercises'); break;
       case 'exercise': tab = 'workouts'; view = await viewExercise(parts[1] || ''); break;
       case 'sessions': tab = 'sessions'; view = await viewSessions(); break;
       case 'day': tab = (parts[1] || todayStr()) === todayStr() ? 'today' : 'sessions'; view = await viewDay(parts[1] || todayStr()); break;
@@ -456,7 +440,6 @@ async function render() {
   }
   await refreshLive();
   updateDock();
-  setTimeout(findTooWide, 600); // note anything wider than the screen (shown in Settings)
 }
 
 function notFound(what) {
@@ -476,6 +459,8 @@ function noClientView() {
 
 const sortRecent = (list) => list.sort((a, b) => (a.date === b.date ? (b.createdAt || 0) - (a.createdAt || 0) : (a.date < b.date ? 1 : -1)));
 
+// "last done today", not "last done Today"
+function lowerToday(text) { return /^(Today|Yesterday)$/.test(text) ? text.toLowerCase() : text; }
 function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
 function entries(n) { return `${n} body-weight ${n === 1 ? 'entry' : 'entries'}`; }
 
@@ -1139,8 +1124,7 @@ async function viewDay(date) {
       <input type="search" id="day-search" class="search" placeholder="Search or type a new exercise" autocomplete="off" autocapitalize="words" maxlength="80" aria-label="Exercise">
       <div id="day-suggestions">${daySuggestionsHtml(known, '')}</div>` : ''}
     ${day ? `<p class="hint">To change the date or note, or fix many sets at once:
-      ${day.sessions.map((w, i) => `<a href="#/session/${encodeURIComponent(w.id)}">Edit session${day.sessions.length > 1 ? ` ${i + 1}` : ''}</a>`).join(' · ')}</p>` : ''}
-    <a class="btn ghost block" href="#/sessions">All sessions</a>`;
+      ${day.sessions.map((w, i) => `<a href="#/session/${encodeURIComponent(w.id)}">Edit session${day.sessions.length > 1 ? ` ${i + 1}` : ''}</a>`).join(' · ')}</p>` : ''}`;
   return { html, after: () => { dayKnown = known; }, screen: 'day-screen' };
 }
 
@@ -1165,7 +1149,7 @@ function startWorkoutHtml(plans, sessions, today, st) {
       const last = hist.lastDone.get(main.id);
       html += `<a class="start-card" href="${link(main, r.index)}">
           <span class="start-main"><span class="start-title">${now ? 'Continue' : 'Start'} ${esc(main.name)}</span>
-          <span class="start-sub">${now ? `Next: ${esc(r.name)}` : `${plural(main.exercises.length, 'exercise')} · ${last ? `last done ${esc(relativeDate(last))}` : 'not done yet'}`}</span></span>
+          <span class="start-sub">${now ? `Next: ${esc(r.name)}` : `${plural(main.exercises.length, 'exercise')} · ${last ? `last done ${esc(lowerToday(relativeDate(last)))}` : 'not done yet'}`}</span></span>
           <span class="start-go" aria-hidden="true">›</span></a>`;
     }
   }
@@ -1203,12 +1187,9 @@ const blankExercise = () => ({ name: '', sets: [blankSet()] });
 async function viewLogger(workoutId) {
   let client;
   let existing = null;
-  let repeated = null;
   if (workoutId === 'new') {
     client = selectedClient();
     if (!client) return noClientView();
-    if (pendingRepeat && pendingRepeat.clientId === client.id) repeated = pendingRepeat.data;
-    pendingRepeat = null;
   } else {
     existing = await db.get('workouts', workoutId);
     if (!existing) return notFound('session');
@@ -1217,16 +1198,14 @@ async function viewLogger(workoutId) {
     if (state.selectedId !== client.id) await selectClient(client.id);
   }
   const key = draftKey(client.id, existing ? existing.id : 'new');
-  const draft = repeated ? null : await db.getMeta(key, null);
-  const data = repeated || draft || (existing
+  const draft = await db.getMeta(key, null);
+  const data = draft || (existing
     ? JSON.parse(JSON.stringify({ date: existing.date, unit: existing.unit, note: existing.note || '', exercises: existing.exercises }))
     : { date: todayStr(), unit: state.unit, note: '', exercises: [blankExercise()] });
   const names = await exerciseNames();
-  const L = { key, clientId: client.id, existing, data, dirty: !!draft || !!repeated, saved: false };
+  const L = { key, clientId: client.id, existing, data, dirty: !!draft, saved: false };
   const html = `<h1>${existing ? 'Edit session' : 'New session'}</h1>
     <p class="subtitle">For ${esc(client.name)} · tap <strong>Save</strong> below when done</p>
-    ${repeated?.repeatedFrom ? `<div class="notice">Copied from the session on <strong>${esc(formatDate(repeated.repeatedFrom))}</strong>. Change any numbers, then save.</div>` : ''}
-    ${repeated?.fromPlan ? `<div class="notice">Started from the workout <strong>${esc(repeated.fromPlan)}</strong>. Last time’s numbers are shown in grey: type new ones, or tap “Same as last time”. Empty boxes aren’t saved.</div>` : ''}
     ${draft ? '<div class="notice">Your unsaved changes were restored. <button class="link-btn" data-action="discard-draft">Discard them</button></div>' : ''}
     <label class="field"><span>Date</span><input type="date" data-field="date" value="${esc(data.date)}" max="${todayStr()}"></label>
     <div id="exercises">${exercisesHtml(data)}</div>
@@ -1238,7 +1217,7 @@ async function viewLogger(workoutId) {
       ${existing ? '<button class="btn danger-outline" data-action="delete-workout">Delete session</button>' : ''}
     </div>
     <datalist id="exercise-names">${names.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>`;
-  return { html, after: () => { logger = L; if (repeated) markDirty(); } };
+  return { html, after: () => { logger = L; } };
 }
 
 // Every exercise name used before (for suggestions while typing).
@@ -1661,38 +1640,12 @@ async function deleteBodyWeight(id) {
 // ===================================================================
 
 // Four numbers for the selected client: this month's sessions, sets and volume, plus latest body weight.
-function statsGrid(workouts, bodyweights) {
+function statsGrid(workouts) {
   const m = monthStats(workouts, state.unit);
-  const latest = bodyweights[0];
-  const vol = Math.round(m.volume);
   return `<div class="stats">
     <div class="stat"><div class="stat-label">Sessions this month</div><div class="stat-value">${m.sessions}</div></div>
-    <div class="stat"><div class="stat-label">Sets this month</div><div class="stat-value">${m.sets}</div></div>
     <div class="stat"><div class="stat-label">Volume this month</div>
-      <div class="stat-value yellow">${vol > 0 ? `${vol.toLocaleString('en-GB')}<span class="unit">${state.unit}</span>` : '—'}</div></div>
-    <div class="stat"><div class="stat-label">Latest body weight</div>
-      ${latest
-        ? `<div class="stat-value">${esc(fmtNum(convert(latest.weight, latest.unit, state.unit), 1))}<span class="unit">${state.unit}</span></div>
-           <div class="stat-note">${esc(relativeDate(latest.date))}</div>`
-        : '<div class="stat-value">—</div>'}</div>
-  </div>`;
-}
-
-// Mon–Sun strip; green days = trained. ‹ › step through weeks (not into the future).
-function weekStripHtml(workouts) {
-  const days = weekStrip(workouts, state.weekOffset);
-  const first = days[0].date;
-  const label = state.weekOffset === 0 ? 'This week' : state.weekOffset === -1 ? 'Last week' : `Week of ${formatDateShort(first)}`;
-  const count = days.filter((d) => d.trained).length;
-  return `<div class="week">
-    <div class="week-head">
-      <button class="icon-btn" data-action="week-prev" aria-label="Previous week">‹</button>
-      <span>${esc(label)} · ${plural(count, 'session day')}</span>
-      <button class="icon-btn" data-action="week-next" aria-label="Next week"${state.weekOffset >= 0 ? ' disabled' : ''}>›</button>
-    </div>
-    <div class="week-days">${days.map((d) => `<div class="week-day${d.trained ? ' trained' : ''}${d.today ? ' today' : ''}${d.future ? ' future' : ''}"
-        aria-label="${esc(formatDate(d.date))}${d.trained ? ', trained' : ''}">
-        <div class="letter">${d.letter}</div><div class="num">${d.day}</div></div>`).join('')}</div>
+      <div class="stat-value">${m.volume > 0 ? `${Math.round(m.volume).toLocaleString('en-GB')}<span class="unit">${state.unit}</span>` : '—'}</div></div>
   </div>`;
 }
 
@@ -1706,7 +1659,7 @@ async function viewProgress(tab) {
     <a href="#/progress/body" class="${tab === 'body' ? 'on' : ''}" role="tab">Body weight</a>
     <a href="#/progress/exercises" class="${tab !== 'body' ? 'on' : ''}" role="tab">Exercises</a></div>`;
   const head = `<h1>Progress</h1><p class="subtitle">For ${esc(c.name)} · weights in ${state.unit}</p>
-    ${statsGrid(allWorkouts, allBody)}${weekStripHtml(allWorkouts)}${tabs}`;
+    ${statsGrid(allWorkouts)}${tabs}`;
 
   if (tab === 'body') {
     const entries = allBody;
@@ -1749,10 +1702,9 @@ async function viewPlans() {
   const c = selectedClient();
   if (!c) return noClientView();
   const [plans, sessions] = await Promise.all([clientPlans(c.id), db.getByClient('workouts', c.id)]);
-  const exerciseCount = loggedExercises(sessions).length;
   const hist = planHistory(plans, sessions, todayStr());
   const tag = (p) => (p.id === hist.todayId ? '<span class="badge">Today</span>' : p.id === hist.lastId ? '<span class="badge grey">Last time</span>' : p.id === hist.nextId ? '<span class="badge">Next</span>' : '');
-  const sub = (p) => [plural(p.exercises.length, 'exercise'), hist.lastDone.has(p.id) ? `last done ${relativeDate(hist.lastDone.get(p.id))}` : 'not done yet'].join(' · ');
+  const sub = (p) => [plural(p.exercises.length, 'exercise'), hist.lastDone.has(p.id) ? `last done ${lowerToday(relativeDate(hist.lastDone.get(p.id)))}` : 'not done yet'].join(' · ');
   const reorder = state.reorderPlans && plans.length > 1;
   const rows = plans.map((p, i) => reorder
     ? `<div class="row">
@@ -1772,14 +1724,7 @@ async function viewPlans() {
     ${plans.length
       ? `<div class="list">${rows}</div>`
       : `<p class="muted">No workouts yet. A workout is a saved list of exercises, such as Push, Pull or Legs, that you can start in one tap.</p>`}
-    <a class="btn secondary block" href="#/plan/new">+ New workout</a>
-    <div class="list">
-      <a class="row" href="#/exercises">
-        <div class="row-main"><div class="row-title">All exercises</div>
-          <div class="row-sub">${exerciseCount ? `${plural(exerciseCount, 'exercise')} logged for ${esc(c.name)}` : 'Nothing logged yet'}</div></div>
-        <span class="chev" aria-hidden="true">›</span>
-      </a>
-    </div>`;
+    <a class="btn secondary block" href="#/plan/new">+ New workout</a>`;
 }
 
 // ↑ / ↓ in reorder mode: swap with the neighbour and save both positions together.
@@ -1841,8 +1786,7 @@ async function viewPlan(id) {
          <div class="list">${rows}</div>`
       : `<p class="muted">This workout has no exercises yet.</p>
          <a class="btn primary block" href="#/plan/${encodeURIComponent(plan.id)}/edit">Add exercises</a>`}
-    ${plan.exercises.length ? `<button class="btn secondary block" data-action="plan-copy" data-id="${esc(plan.id)}">Copy to another client</button>` : ''}
-    <a class="btn ghost block" href="#/workouts">All workouts</a>`;
+    ${plan.exercises.length ? `<button class="btn secondary block" data-action="plan-copy" data-id="${esc(plan.id)}">Copy to another client</button>` : ''}`;
 }
 
 // ---------- Copy a workout to other clients ----------
@@ -2056,17 +2000,6 @@ function exerciseListHtml(list) {
     </a>`).join('')}</div>`;
 }
 
-async function viewAllExercises() {
-  const c = selectedClient();
-  if (!c) return noClientView();
-  const list = loggedExercises(await db.getByClient('workouts', c.id));
-  return `<h1>All exercises</h1>
-    <p class="subtitle">Everything ${esc(c.name)} has logged</p>
-    ${list.length ? exerciseListHtml(list)
-      : `<div class="empty"><p>No exercises logged for ${esc(c.name)} yet.</p><p>Tap <strong>Today</strong> below to start.</p></div>`}
-    <a class="btn ghost block" href="#/workouts">Back to workouts</a>`;
-}
-
 // ---------- Compared to previous (shared) ----------
 
 // "▲ +2 (+20%)": pink up = better, grey down = less, grey = no change.
@@ -2121,7 +2054,7 @@ function setRowHtml(it, n, rest, name, pr = false) {
   const time = it.set.at != null ? clockTime(it.set.at) : '';
   const ref = `data-session="${esc(it.sessionId)}" data-ex="${it.ex}" data-set="${it.idx}" data-name="${esc(name)}"`;
   // Swipe right: Repeat (green). Swipe left: Delete (red). Tap: edit. See "Swipe on set rows".
-  return `<div class="swipe" ${ref} data-reps="${it.set.reps ?? ''}" data-weight="${it.set.weight ?? ''}" data-unit="${esc(it.unit)}">
+  return `<div class="swipe" ${ref} data-reps="${it.set.reps ?? ''}" data-weight="${it.set.weight ?? ''}" data-unit="${esc(it.unit)}" data-note="${esc(it.set.note || '')}">
     <button class="swipe-act swipe-repeat" data-action="swipe-repeat" tabindex="-1">↻ Repeat</button>
     <button class="swipe-act swipe-delete" data-action="swipe-delete" tabindex="-1">Delete</button>
     <button class="hset" data-action="edit-set" ${ref}
@@ -2255,7 +2188,7 @@ async function viewExercise(rawName, ctx = null) {
   const base = ctx ? `#/plan/${encodeURIComponent(ctx.plan.id)}/ex/` : '';
   const last = ctx && ctx.index >= ctx.plan.exercises.length - 1;
   const nextHref = ctx ? (last ? `#/day/${today}` : `${base}${ctx.index + 1}`) : '';
-  const backHref = ctx ? `#/plan/${encodeURIComponent(ctx.plan.id)}` : '#/exercises';
+  const backHref = ctx ? `#/plan/${encodeURIComponent(ctx.plan.id)}` : '#/progress/exercises';
   const sub = [c.name, ctx ? ctx.plan.name : '', ctx ? `${ctx.index + 1} of ${ctx.plan.exercises.length}` : ''].filter(Boolean).join(' · ');
 
   const body = exTab.tab === 'chart' ? chartTabHtml(rec) : exTab.tab === 'records' ? recordsTabHtml(rec) : setsTabHtml(c, sessions, name, today, rec);
@@ -2301,7 +2234,7 @@ async function repeatLastSet(name) {
   const sessions = await db.getByClient('workouts', c.id);
   const prev = previousSet(sessions, name);
   if (!prev || (prev.set.reps == null && prev.set.weight == null)) { toast('No earlier set to copy yet. Tap + to log one.'); return; }
-  await logNewSet(c, name, { reps: prev.set.reps, weight: prev.set.weight }, prev.unit, 'Same as last set');
+  await logNewSet(c, name, { reps: prev.set.reps, weight: prev.set.weight, ...(prev.set.note ? { note: prev.set.note } : {}) }, prev.unit, 'Same as last set', true);
 }
 
 // ---------- The set sheet: add a set, or edit / delete one ----------
@@ -2327,7 +2260,7 @@ async function openSetSheet({ mode, name, sessionId = null, ex = null, idx = nul
   overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
     <form class="sheet set-sheet" role="dialog" aria-modal="true" aria-label="${mode === 'add' ? 'Log a set' : 'Edit set'}" data-form="set-sheet" novalidate
       data-mode="${mode}" data-name="${esc(name)}" data-unit="${unit}" data-session="${esc(sessionId || '')}" data-ex="${ex ?? ''}" data-set="${idx ?? ''}"
-      data-prev-reps="${prev?.reps ?? ''}" data-prev-weight="${prev?.weight ?? ''}">
+      data-prev-reps="${prev?.reps ?? ''}" data-prev-weight="${prev?.weight ?? ''}" data-prev-note="${esc(p?.set.note || '')}">
       <div class="row-between"><h2 class="no-margin">${mode === 'add' ? esc(name) : `Edit set · ${esc(name)}`}</h2>
         <button type="button" class="btn ghost small" data-action="close-overlay">Cancel</button></div>
       <div class="quick-grid">
@@ -2377,6 +2310,7 @@ function sheetStep(el) {
 function sheetSame(form) {
   form.elements.reps.value = form.dataset.prevReps;
   form.elements.weight.value = form.dataset.prevWeight;
+  if (!form.elements.note.value.trim()) form.elements.note.value = form.dataset.prevNote; // a note already typed stays
 }
 
 // Reads and checks the two boxes. Returns { reps, weight } or null (message shown).
@@ -2434,7 +2368,7 @@ async function saveSetSheet(form) {
 // Saves a new set at once, in today's session for this client (created if needed),
 // with the time it was logged. Then starts the rest timer.
 // `unit` is the unit `value.weight` is in (a repeated set keeps the unit it was logged in).
-async function logNewSet(c, name, value, unit = state.unit, message = 'Set saved') {
+async function logNewSet(c, name, value, unit = state.unit, message = 'Set saved', repeated = false) {
   const now = Date.now();
   const today = todayStr();
   const sessions = await db.getByClient('workouts', c.id);
@@ -2459,8 +2393,19 @@ async function logNewSet(c, name, value, unit = state.unit, message = 'Set saved
   closeOverlay();
   await startRestTimer(name, c.id);
   await render();
-  toast(message);
+  // A repeated set brings its note along; one tap takes it off again (it may not be true of this set).
+  if (repeated && set.note) undoToast(`${message} + note`, () => removeCopiedNote(c, session.id, name, now), 'Remove note');
+  else toast(message);
   await afterChange(`Sets logged: ${c.name} · ${formatDateShort(today)}`, c.id, `sets:${c.id}:${today}`);
+}
+
+async function removeCopiedNote(c, sessionId, name, at) {
+  const w = await db.get('workouts', sessionId);
+  const ex = w ? w.exercises.findIndex((e) => exerciseKey(e.name) === exerciseKey(name) && e.sets.some((x) => x.at === at)) : -1;
+  if (ex < 0) { toast('That set no longer exists'); return; }
+  const idx = w.exercises[ex].sets.findIndex((x) => x.at === at);
+  const set = w.exercises[ex].sets[idx];
+  await editSet(c, { sessionId, name, ex, idx }, { reps: set.reps, weight: set.weight }, 'Note removed');
 }
 
 // Finds the set again (it may have changed since the sheet opened) and checks that the
@@ -2479,7 +2424,7 @@ async function findSetForChange(c, ref) {
   return w;
 }
 
-async function editSet(c, ref, value) {
+async function editSet(c, ref, value, message = 'Set updated') {
   const w = await findSetForChange(c, ref);
   if (!w) return;
   const set = w.exercises[ref.ex].sets[ref.idx];
@@ -2490,7 +2435,7 @@ async function editSet(c, ref, value) {
   await db.put('workouts', w);
   closeOverlay();
   await render();
-  toast('Set updated');
+  toast(message);
   await afterChange(`Sets logged: ${c.name} · ${formatDateShort(w.date)}`, c.id, `sets:${c.id}:${w.date}`);
 }
 
@@ -2665,7 +2610,8 @@ async function swipeRepeat(row) {
   const weight = row.dataset.weight === '' ? null : Number(row.dataset.weight);
   if (reps == null && weight == null) return;
   unlockSound();
-  await logNewSet(c, row.dataset.name, { reps, weight }, row.dataset.unit || state.unit, 'Set repeated');
+  const note = cleanNote(row.dataset.note);
+  await logNewSet(c, row.dataset.name, { reps, weight, ...(note ? { note } : {}) }, row.dataset.unit || state.unit, 'Set repeated', true);
 }
 
 // ===================================================================
@@ -2691,14 +2637,7 @@ function shortTime(ts) {
 
 async function viewSettings() {
   const [snap, snapshots] = await Promise.all([getImportSnapshotInfo(), listAutoSnapshots()]);
-  let usage = '';
-  try {
-    const est = await navigator.storage?.estimate?.();
-    if (est?.usage != null) usage = `<li>Space used by the app: ${Math.max(1, Math.round(est.usage / 1024))} KB</li>`;
-  } catch { /* not available */ }
-  const persistText = state.persist === true
-    ? '✅ The phone has agreed to keep this app’s data permanently.'
-    : state.persist === 'unsupported'
+  const persistText = state.persist === 'unsupported'
       ? '⚠️ This browser can’t promise to keep the data permanently. Back up often.'
       : `⚠️ <strong>Not guaranteed.</strong> The phone may clear this app’s data if storage runs low. Back up often.
          <button class="btn small secondary" data-action="ask-persist">Ask again</button>`;
@@ -2707,7 +2646,7 @@ async function viewSettings() {
     <div class="segmented" role="group" aria-label="Preferred unit">
       ${UNITS.map((u) => `<button data-action="set-unit" data-unit="${u}" class="${u === state.unit ? 'on' : ''}">${u === 'kg' ? 'Kilograms (kg)' : 'Pounds (lb)'}</button>`).join('')}
     </div>
-    <p class="hint">Used for new entries and for showing weights. Saved records keep the unit they were entered in, so switching never changes your data.</p>
+    <p class="hint">Switching never changes saved records.</p>
 
     <h2>Rest timer</h2>
     <div id="rest-settings">${restSettingsHtml()}</div>
@@ -2717,38 +2656,27 @@ async function viewSettings() {
 
     <h2>Backup file</h2>
     ${backupLine()}
-    <div class="notice warn"><strong>Backup files contain your clients’ data</strong> (names, contact details, notes, sessions, workouts and body weight) and are not encrypted.
-      Save them somewhere private, such as a folder in your iCloud Drive. Don’t send them by email or messaging apps.</div>
-    <p class="hint">“Back up now” opens the share sheet: choose <strong>Save to Files</strong>, pick a private folder, then tap Save.
-      The file is named like client-log-backup-${todayStr()}.json.</p>
-    <button class="btn secondary block" data-action="download-backup">Download backup file</button>
-    <p class="hint">Use this if the share sheet doesn’t work.</p>
+    <p class="hint">A spare copy you keep yourself: choose <strong>Save to Files</strong>, then a private folder. <strong>It isn’t encrypted</strong> and holds your clients’ details, so don’t send it by email or chat.</p>
     <label class="btn secondary block">Import backup file…
       <input type="file" id="import-file" class="visually-hidden" accept=".json,application/json,text/plain"></label>
-    <p class="hint">Import checks the whole file first and saves your current data before replacing anything.</p>
 
-    <h2>Restore a snapshot</h2>
-    <p class="hint">The app saves a snapshot inside itself after every change and keeps the last ${AUTO_SNAPSHOT_LIMIT}.
-      Snapshots stay on this phone, so they don’t replace backup files.</p>
+    <h2>Undo a mistake</h2>
     ${snapshots.length
-      ? `<div class="list">${snapshots.map(snapshotRow).join('')}</div>`
-      : '<p class="muted small">No snapshots yet. One is saved automatically each time you change a client, session, workout or body weight.</p>'}
+      ? `<details class="more"><summary>Go back to an earlier point (last ${snapshots.length})</summary>
+          <p class="hint">Saved on this phone after each change. Choosing one puts all your data back to that moment.</p>
+          <div class="list">${snapshots.map(snapshotRow).join('')}</div></details>`
+      : '<p class="muted small">Nothing to go back to yet.</p>'}
     ${snap ? `<button class="btn ghost block" data-action="undo-import">Undo last restore</button>
       <p class="hint">Brings back the data from just before the last restore (${esc(formatDateTime(snap.createdAt))}: ${plural(snap.counts.clients, 'client')}, ${plural(snap.counts.workouts, 'session')}, ${plural(snap.counts.plans, 'workout')}).</p>` : ''}
 
-    <h2>Storage on this phone</h2>
+    ${state.installed && state.persist === true ? '' : `<h2>Storage on this phone</h2>
     <ul class="status-list">
-      <li>${state.installed ? '✅ Running as an installed app.' : '⚠️ Running in the browser. Install it: in Safari tap Share → “Add to Home Screen”.'}</li>
-      <li>${persistText}</li>
-      ${usage}
-      <li>${cloud.on ? 'Your records are stored on this phone, and in your encrypted cloud backup that only your recovery code can open.' : 'Your records are stored only on this phone.'}
-        ${pushState.sub ? 'Rest alerts send only the end time and the exercise name.' : ''}</li>
-    </ul>
+      ${state.installed ? '' : '<li>⚠️ Running in the browser. Install it: in Safari tap Share → “Add to Home Screen”.</li>'}
+      ${state.persist === true ? '' : `<li>${persistText}</li>`}
+    </ul>`}
 
     <h2>About</h2>
-    <div class="card version-card"><span>App version</span><strong id="app-version">${APP_VERSION}</strong></div>
-    <p class="muted tiny-note">Screen <span id="vv-info">${viewportInfo}</span> · Too wide: <span id="wide-info">${esc(wideInfo || 'nothing seen')}</span></p>
-    <p class="hint">Updates download by themselves when you have signal. When one is ready, a banner at the top says “Update ready · Tap to reload”.</p>`;
+    <div class="card version-card"><span>App version</span><strong id="app-version">${APP_VERSION}</strong></div>`;
 }
 
 // "Back up now": one tap opens the share sheet (Save to Files). Where sharing files
@@ -2796,10 +2724,8 @@ async function shareBackup(file) {
   }
 }
 
-// "Download backup file": a plain download, then ask whether it worked.
+// Where sharing isn't possible: a plain download, then ask whether it worked.
 async function downloadBackup(file) {
-  file = file || await makeBackupFile();
-  if (!file) return;
   downloadFile(file);
   const saved = await askYesNo('Did the file download?',
     `<p>Check that <strong>${esc(file.name)}</strong> was saved (on iPhone: the Files app → Downloads).</p>`,
@@ -3311,7 +3237,6 @@ function finishRest(now) {
   saveRest();
   drawRestPill();
   releaseScreen();
-  if (!live && soundPrefs.sound) noteAlert('not played: the app was not on screen when the rest ended');
   if (live) {
     if (soundPrefs.sound) playAlert();
     restPillEl.classList.remove('flash');
@@ -3330,7 +3255,6 @@ function finishRest(now) {
 const soundPrefs = { sound: true, warn: true }; // Settings → Rest timer sound (this phone only)
 let audioCtx = null;
 let alertWavUrl = null;
-let lastAlert = null; // { at, how } shown in Rest timer settings
 
 function unlockSound() {
   // "transient" = short alert sounds. "playback" (music) made iPhone show a Now Playing music bar
@@ -3412,13 +3336,6 @@ async function soundAwake() {
   return audioCtx.state === 'running';
 }
 
-function noteAlert(how) {
-  lastAlert = { at: Date.now(), how };
-  db.setMeta('lastAlert', lastAlert).catch(() => {});
-  const el = document.getElementById('last-alert');
-  if (el) el.textContent = `Last alert: ${clockTime(lastAlert.at)} · ${how}`;
-}
-
 // End of rest: 3 rising beeps, twice (~2 s). Main sound, or the back-up player if that is asleep.
 async function playAlert() {
   window.restBeeps = (window.restBeeps || 0) + 1; // lets automated tests see it happened
@@ -3428,11 +3345,9 @@ async function playAlert() {
       for (const round of [0, 1.0]) {
         [880, 1175, 1568].forEach((f, i) => tone(f, t + round + i * 0.22, 0.18, 0.9));
       }
-      noteAlert('played');
       return;
     } catch { /* try the back-up */ }
   }
-  noteAlert(audioCtx ? `not played: iPhone kept the sound off (${audioCtx.state})` : 'not played: no tap since the app opened');
 }
 
 // 3 seconds left: one short, soft tick.
@@ -3468,35 +3383,6 @@ async function setSoundPref(key, on) {
 // sometimes keeps a too-short "layout" screen height, so position: fixed; bottom: 0 lands
 // mid-screen. We measure how far the real visible bottom is below that, and move the bar down.
 // ===================================================================
-// Finds anything sticking out past the screen's right or left edge (which would let the page move
-// sideways). Things inside a box that already cuts them off (sliding set rows) don't count.
-// The last one found is shown in Settings, so a screenshot names the culprit.
-function findTooWide() {
-  try {
-    const vw = document.documentElement.clientWidth;
-    const clips = (el) => {
-      for (let a = el.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
-        const o = getComputedStyle(a).overflowX;
-        if (o !== 'visible') return true;
-      }
-      return false;
-    };
-    let worst = null;
-    for (const el of document.body.querySelectorAll('*')) {
-      if (!el.getClientRects().length) continue;
-      const r = el.getBoundingClientRect();
-      const over = Math.max(r.right - vw, -r.left);
-      if (over > 1 && (!worst || over > worst.over) && !clips(el)) worst = { el, over };
-    }
-    if (!worst) return;
-    const e = worst.el;
-    const name = `${e.tagName.toLowerCase()}${e.id ? '#' + e.id : ''}${typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\s+/).slice(0, 2).join('.') : ''}`;
-    wideInfo = `${name} +${Math.round(worst.over)}px on ${location.hash || '#/'} (${vw}px wide)`;
-    const out = document.getElementById('wide-info');
-    if (out) out.textContent = wideInfo;
-  } catch { /* only a helper */ }
-}
-
 function watchViewport() {
   const vv = window.visualViewport;
   const root = document.documentElement;
@@ -3523,11 +3409,6 @@ function watchViewport() {
     }
     fix = fix > 2 ? fix : 0;
     root.style.setProperty('--vv-fix', `${fix}px`);
-    // Small readout in Settings, so a screenshot shows what the phone reported.
-    viewportInfo = `${Math.round(window.screen?.height || 0)} · ${Math.round(window.innerHeight)} · ${vv ? `${Math.round(vv.height)}+${Math.round(vv.offsetTop)}` : '-'} · ${fix}`;
-    const out = document.getElementById('vv-info');
-    if (out) out.textContent = viewportInfo;
-    setTimeout(findTooWide, 400);
   };
   const schedule = () => { if (!raf) raf = requestAnimationFrame(place); };
   // Nudge iPhone to recalculate its layout (a no-op scroll), then measure.
@@ -3651,8 +3532,7 @@ function restSettingsHtml() {
     ${sw('warn', '3-second warning', 'A short tick 3 seconds before the end.')}
     ${pushSettingsHtml()}
     <button class="btn secondary block" data-action="rest-test-sound">▶ Test sound</button>
-    <p class="hint">The beep only plays while the app is open on screen, and the screen stays on during a rest. If you hear nothing, turn the volume up.</p>
-    <p class="hint" id="last-alert">${lastAlert ? `Last alert: ${esc(clockTime(lastAlert.at))} · ${esc(lastAlert.how)}` : ''}</p>`;
+    <p class="hint">The beep only plays while the app is open on screen, and the screen stays on during a rest. If you hear nothing, turn the volume up.</p>`;
 }
 
 function openRestSettings(exercise = null) {
@@ -3720,7 +3600,6 @@ async function switchClient(id) {
   if (!(await confirmLeavePlan())) return;
   if (logger) { flushDraft(); logger = null; }
   await selectClient(id);
-  state.weekOffset = 0;
   const [page, sub] = routeParts();
   if (page === 'client' && sub !== 'new') await go(`#/client/${encodeURIComponent(id)}`);
   else if ((page === 'session' || page === 'workout') && sub !== 'new') await go('#/sessions');
@@ -3771,9 +3650,9 @@ function toast(message) {
 }
 
 // A toast with an "Undo" button, shown for 5 seconds.
-function undoToast(message, onUndo) {
+function undoToast(message, onUndo, label = 'Undo') {
   toastUndo = onUndo;
-  toastEl.innerHTML = `<span>${esc(message)}</span><button class="toast-undo" data-action="toast-undo">Undo</button>`;
+  toastEl.innerHTML = `<span>${esc(message)}</span><button class="toast-undo" data-action="toast-undo">${esc(label)}</button>`;
   toastEl.classList.add('show', 'has-action');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
@@ -3816,7 +3695,6 @@ const actions = {
   'cloud-restore': () => openCloudRestore(),
   'cloud-pick': (el) => restoreCopy(Number(el.dataset.id)),
   'export': () => exportBackup(),
-  'download-backup': () => downloadBackup(),
   'restore-snapshot': (el) => restoreSnapshot(el.dataset.id),
   'undo-import': () => undoImport(),
   'set-unit': async (el) => {
@@ -3872,10 +3750,7 @@ const actions = {
     group.querySelectorAll('[data-action="pick-unit"]').forEach((b) => b.classList.toggle('on', b === el));
   },
   'delete-bodyweight': (el) => deleteBodyWeight(el.dataset.id),
-  'log-workout': () => logWorkout(),
   'end-session': () => endSession(),
-  'week-prev': () => { state.weekOffset -= 1; return render(); },
-  'week-next': () => { state.weekOffset = Math.min(0, state.weekOffset + 1); return render(); },
   // Workout logger
   'add-exercise': () => addExercise(),
   'remove-exercise': (el) => removeExercise(Number(el.dataset.ex)),
@@ -3959,7 +3834,7 @@ const actions = {
 
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
-const SLOW_ACTIONS = new Set(['cloud-on', 'cloud-confirm', 'cloud-now', 'cloud-off', 'cloud-restore', 'cloud-pick', 'end-session', 'save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'log-workout', 'add-set-open', 'edit-set', 'delete-set', 'download-backup', 'restore-snapshot',
+const SLOW_ACTIONS = new Set(['cloud-on', 'cloud-confirm', 'cloud-now', 'cloud-off', 'cloud-restore', 'cloud-pick', 'end-session', 'save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'add-set-open', 'edit-set', 'delete-set', 'restore-snapshot',
   'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'client-swipe-delete', 'plan-copy', 'pack-new', 'pack-renew', 'pack-edit', 'pack-missed', 'pack-fix', 'pack-delete', 'pack-unmiss', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
 
 async function onClick(e) {
