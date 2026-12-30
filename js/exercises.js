@@ -45,7 +45,7 @@ export const EXERCISE_LIBRARY = [
   // Core
   'Plank', 'Side Plank', 'Crunch', 'Cable Crunch', 'Machine Crunch', 'Decline Crunch', 'Sit Up', 'Russian Twist',
   'Hanging Leg Raise', 'Hanging Knee Raise', 'Lying Leg Raise', 'Captain’s Chair Leg Raise', 'Ab Wheel Rollout',
-  'Dead Bug', 'Bird Dog', 'Mountain Climber', 'Pallof Press', 'Cable Woodchopper', 'Bicycle Crunch', 'Hollow Hold',
+  'Dead Bug', 'Bird Dog', 'Mountain Climber', 'Pallof Press', 'Cable Woodchopper', 'Bicycle Crunch', 'Hollow Hold', 'Dead Hang',
   'V-Up', 'Toes to Bar', 'Dragon Flag', 'Farmer’s Carry', 'Suitcase Carry',
   // Olympic, power and full body
   'Power Clean', 'Hang Clean', 'Clean and Jerk', 'Snatch', 'Hang Snatch', 'Push Press', 'Thruster',

@@ -20,6 +20,7 @@ import * as db from './db.js';
 import { isDateStr, todayStr, daysSinceTimestamp } from './util.js';
 import { UNITS } from './units.js';
 import { REST_DEFAULT, REST_DEFAULT_CHOICES } from './timer.js';
+import { MAX_SECS } from './timed.js';
 import { validPack } from './packages.js';
 
 const validRestDefault = (s) => (REST_DEFAULT_CHOICES.includes(s) ? s : null);
@@ -233,6 +234,7 @@ export function validateBackup(obj) {
       ex.sets.forEach((s, k) => {
         if (!isObj(s)) return add(`${exWhere}, set ${k + 1} is not valid.`);
         if (!isOptCount(s.reps)) add(`${exWhere}, set ${k + 1} has invalid reps.`);
+        if (s.secs != null && !(Number.isInteger(s.secs) && s.secs >= 1 && s.secs <= MAX_SECS)) add(`${exWhere}, set ${k + 1} has an invalid duration.`);
         if (!isOptAmount(s.weight)) add(`${exWhere}, set ${k + 1} has an invalid weight.`);
         if (s.at != null && !(typeof s.at === 'number' && Number.isFinite(s.at) && s.at > 0)) add(`${exWhere}, set ${k + 1} has an invalid time.`);
         if (s.note != null && !(typeof s.note === 'string' && s.note.length <= SET_NOTE_MAX)) add(`${exWhere}, set ${k + 1} has an invalid note.`);

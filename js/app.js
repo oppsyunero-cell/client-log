@@ -30,11 +30,12 @@ import {
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
 } from './workouts.js';
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
+import { hasNumbers, isTimedName, wantsTime, secsParts, fmtSecs, readTime, repsToTime, MAX_SECS } from './timed.js';
 import { renameExercise, similarExercises } from './names.js';
 import { packStatus, adjustFor, readCount, commonSizes, PACK_MAX } from './packages.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -78,7 +79,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v41';
+const APP_BUILD = 'client-log-v42';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1236,6 +1237,9 @@ async function exerciseNames() {
 
 function numText(v) { return v == null ? '' : String(v); }
 
+// In the full form: does this set get a Seconds box instead of Reps?
+function timedSet(ex, s) { return s.secs != null || s._raw?.secs != null || (s.reps == null && s._raw?.reps == null && isTimedName(ex.name)); }
+
 function exercisesHtml(data) {
   if (!data.exercises.length) return '<p class="muted">No exercises yet. Tap “+ Add exercise”.</p>';
   return data.exercises.map((ex, i) => `<section class="card exercise">
@@ -1245,10 +1249,10 @@ function exercisesHtml(data) {
           placeholder="Exercise (e.g. Squat)" autocomplete="off" autocapitalize="words" aria-label="Exercise ${i + 1} name">
         <button class="icon-btn" data-action="remove-exercise" data-ex="${i}" aria-label="Remove exercise ${i + 1}">🗑</button>
       </div>
-      ${ex.sets.length ? `<div class="set-grid set-head"><span>#</span><span>Reps</span><span>Weight (${esc(data.unit)})</span><span></span></div>` : ''}
+      ${ex.sets.length ? `<div class="set-grid set-head"><span>#</span><span>${ex.sets.every((s) => timedSet(ex, s)) ? 'Seconds' : ex.sets.some((s) => timedSet(ex, s)) ? 'Reps / sec' : 'Reps'}</span><span>Weight (${esc(data.unit)})</span><span></span></div>` : ''}
       ${ex.sets.map((s, j) => `<div class="set-grid set-row">
         <span class="set-num">${j + 1}</span>
-        ${stepper(i, j, 'reps', s, 'numeric')}
+        ${stepper(i, j, timedSet(ex, s) ? 'secs' : 'reps', s, 'numeric')}
         ${stepper(i, j, 'weight', s, 'decimal')}
         <button class="icon-btn remove-set" data-action="remove-set" data-ex="${i}" data-set="${j}" aria-label="Remove set ${j + 1}">✕</button>
       </div>
@@ -1272,7 +1276,7 @@ function hintButton(i, j, set, unit) {
 // It is kept (so the box still shows what was typed) but never saved to a session.
 // A set may also carry `hint`: last time's numbers, shown as grey placeholder text only.
 function stepper(i, j, field, set, mode) {
-  const label = field === 'reps' ? 'reps' : 'weight';
+  const label = field === 'secs' ? 'seconds' : field;
   const raw = set._raw?.[field];
   const hint = set.hint?.[field];
   return `<div class="stepper">
@@ -1285,10 +1289,10 @@ function stepper(i, j, field, set, mode) {
 
 function setErrorText(set) {
   const parts = [];
-  for (const [field, label] of [['reps', 'Reps'], ['weight', 'Weight']]) {
+  for (const [field, label] of [['reps', 'Reps'], ['secs', 'Seconds'], ['weight', 'Weight']]) {
     const raw = set._raw?.[field];
     if (raw == null) continue;
-    const error = parseNumberInput(raw, { whole: field === 'reps' }).error || 'Check this number';
+    const error = (parseNumberInput(raw, { whole: field !== 'weight' }).error || 'Check this number').replace('1 rep', field === 'secs' ? '1 second' : '1 rep');
     parts.push(`${label}: ${error.charAt(0).toLowerCase()}${error.slice(1)}`);
   }
   return parts.join(' · ');
@@ -1324,7 +1328,7 @@ function updateLoggerField(el) {
       const j = Number(el.dataset.set);
       const set = ex.sets[j];
       if (!set) return;
-      const r = parseNumberInput(el.value, { whole: f === 'reps' });
+      const r = parseNumberInput(el.value, { whole: f !== 'weight' });
       if (r.ok) {
         set[f] = r.value;
         setRaw(set, f, null);
@@ -1363,9 +1367,9 @@ function stepValue(el) {
   const k = el.dataset.k;
   const set = logger.data.exercises[i]?.sets[j];
   if (!set) return;
-  const step = k === 'reps' ? 1 : weightStep(logger.data.unit);
+  const step = k === 'reps' ? 1 : k === 'secs' ? 5 : weightStep(logger.data.unit);
   const start = set[k] ?? set.hint?.[k] ?? 0; // an empty box with a grey hint steps from the hint
-  const next = Math.max(k === 'reps' ? 1 : 0, Math.round((start + Number(el.dataset.d) * step) * 100) / 100);
+  const next = Math.min(k === 'secs' ? MAX_SECS : Infinity, Math.max(k === 'weight' ? 0 : 1, Math.round((start + Number(el.dataset.d) * step) * 100) / 100));
   set[k] = next;
   setRaw(set, k, null);
   const input = main.querySelector(`input[data-field="${k}"][data-ex="${i}"][data-set="${j}"]`);
@@ -1389,7 +1393,7 @@ function addSet(i) {
   const ex = logger.data.exercises[i];
   const last = ex.sets[ex.sets.length - 1];
   // Copies the previous set's numbers (and its grey hint, if it has one).
-  ex.sets.push(last ? { reps: last.reps, weight: last.weight, ...(last.hint ? { hint: { ...last.hint } } : {}) } : blankSet());
+  ex.sets.push(last ? { reps: last.reps, weight: last.weight, ...(last.secs != null ? { secs: last.secs } : {}), ...(last.hint ? { hint: { ...last.hint } } : {}) } : blankSet());
   redrawExercises();
   markDirty();
 }
@@ -1412,7 +1416,7 @@ function addExercise() {
 
 async function removeExercise(i) {
   const ex = logger.data.exercises[i];
-  const hasData = ex.name.trim() || ex.sets.some((s) => s.reps != null || s.weight != null);
+  const hasData = ex.name.trim() || ex.sets.some(hasNumbers);
   if (hasData && !(await confirmDialog('Remove exercise?', `<p>Remove <strong>${esc(ex.name || `exercise ${i + 1}`)}</strong> and its sets from this session?</p>`, 'Remove', true))) return;
   logger.data.exercises.splice(i, 1);
   redrawExercises();
@@ -1438,7 +1442,7 @@ async function saveWorkout() {
       name: e.name.trim(),
       planned: !!e.planned || e.sets.some((s) => s.hint),
       // (a set logged one at a time keeps the time it was logged)
-      sets: e.sets.filter((s) => s.reps != null || s.weight != null).map((s) => ({ reps: s.reps, weight: s.weight, ...(s.at != null ? { at: s.at } : {}), ...(s.note ? { note: s.note } : {}) })),
+      sets: e.sets.filter(hasNumbers).map((s) => ({ reps: s.reps, weight: s.weight, ...(s.secs != null ? { secs: s.secs } : {}), ...(s.at != null ? { at: s.at } : {}), ...(s.note ? { note: s.note } : {}) })),
     }))
     .filter((e) => e.sets.length || (e.name && !e.planned))
     .map(({ name, sets }) => ({ name, sets }));
@@ -1470,7 +1474,7 @@ async function saveWorkout() {
 
 // "This is much higher/lower than last time (X). Save anyway?"
 async function confirmUnusual(odd, unit, quick = false) {
-  const fmt = (o, v) => (o.field === 'weight' ? `${fmtNum(v, 2)} ${unit}` : `${v} reps`);
+  const fmt = (o, v) => (o.field === 'weight' ? `${fmtNum(v, 2)} ${unit}` : o.field === 'secs' ? fmtSecs(v) : `${v} reps`);
   const items = odd.slice(0, 6).map((o) => `<li><strong>${esc(o.exercise)}</strong>, set ${o.set + 1}: ${esc(fmt(o, o.value))}
     is much ${o.direction} than last time (${esc(fmt(o, o.previous))}).</li>`).join('');
   const more = odd.length > 6 ? `<p class="small muted">…and ${odd.length - 6} more.</p>` : '';
@@ -1769,7 +1773,7 @@ async function viewPlan(id) {
   const rows = plan.exercises.map((name, i) => {
     const todaySets = exerciseSets(sessions, name, today).length;
     const last = lastDone(sessions, name);
-    const lastSets = !todaySets && last ? exerciseSets(sessions, name, last).map((it) => ({ reps: it.set.reps, weight: !it.set.weight ? null : convert(it.set.weight, it.unit, state.unit) })) : []; // 0 kg = body weight only: no "0 kg"
+    const lastSets = !todaySets && last ? exerciseSets(sessions, name, last).map((it) => ({ reps: it.set.reps, ...(it.set.secs != null ? { secs: it.set.secs } : {}), weight: !it.set.weight ? null : convert(it.set.weight, it.unit, state.unit) })) : []; // 0 kg = body weight only: no "0 kg"
     const lastLine = setsSummaryLines(lastSets, state.unit, (n) => fmtNum(n, 2)).join(' · ');
     const side = todaySets ? `<span class="date done">Today · ${plural(todaySets, 'set')}</span>`
       : `<span class="date${last ? '' : ' never'}">${last ? esc(relativeDate(last)) : 'Never'}</span>`;
@@ -1878,7 +1882,7 @@ async function saveRename(form) {
 }
 
 // Puts the old records back, but only if none of them changed since (e.g. a set logged meanwhile).
-async function undoRename(before, after, r) {
+async function putBack(before, after) {
   const old = { clients: [], workouts: [], plans: [], meta: [] };
   for (const store of Object.keys(old)) {
     const id = store === 'meta' ? 'key' : 'id';
@@ -1886,12 +1890,17 @@ async function undoRename(before, after, r) {
     for (const rec of after[store]) {
       if (JSON.stringify(now.get(rec[id])) !== JSON.stringify(rec)) {
         toast('Something changed since. Use Settings → Undo a mistake');
-        return;
+        return false;
       }
       old[store].push(before[store].find((x) => x[id] === rec[id]));
     }
   }
   await db.putAcross(old);
+  return true;
+}
+
+async function undoRename(before, after, r) {
+  if (!(await putBack(before, after))) return;
   if (rest && r.ids.includes(rest.clientId) && rest.exercise === r.to && !r.merge) { rest = { ...rest, exercise: r.from }; saveRest(); drawRestPill(); }
   state.clients = await db.getAll('clients');
   if (location.hash.startsWith('#/exercise/')) await go(`#/exercise/${encodeURIComponent(r.from)}`);
@@ -2126,7 +2135,12 @@ function changeHtml(ch, fmt) {
 function compareCardHtml(cmp, today) {
   const u = state.unit;
   const whole = (v) => Math.round(v).toLocaleString('en-GB');
-  const rows = [
+  const rows = cmp.timed ? [
+    ['Sets', cmp.sets, whole],
+    ['Total time', cmp.time, fmtSecs],
+    ['Longest', cmp.longest, fmtSecs],
+    ['Average', cmp.avgTime, fmtSecs],
+  ] : [
     ['Sets', cmp.sets, whole],
     ['Reps', cmp.reps, whole],
     ['Volume', cmp.volume, (v) => `${whole(v)} ${u}`],
@@ -2163,14 +2177,14 @@ function setRowHtml(it, n, rest, name, pr = false) {
   const time = it.set.at != null ? clockTime(it.set.at) : '';
   const ref = `data-session="${esc(it.sessionId)}" data-ex="${it.ex}" data-set="${it.idx}" data-name="${esc(name)}"`;
   // Swipe right: Repeat (green). Swipe left: Delete (red). Tap: edit. See "Swipe on set rows".
-  return `<div class="swipe" ${ref} data-reps="${it.set.reps ?? ''}" data-weight="${it.set.weight ?? ''}" data-unit="${esc(it.unit)}" data-note="${esc(it.set.note || '')}">
+  return `<div class="swipe" ${ref} data-reps="${it.set.reps ?? ''}" data-secs="${it.set.secs ?? ''}" data-weight="${it.set.weight ?? ''}" data-unit="${esc(it.unit)}" data-note="${esc(it.set.note || '')}">
     <button class="swipe-act swipe-repeat" data-action="swipe-repeat" tabindex="-1">↻ Repeat</button>
     <button class="swipe-act swipe-delete" data-action="swipe-delete" tabindex="-1">Delete</button>
     <button class="hset" data-action="edit-set" ${ref}
-      aria-label="Set ${n}: ${it.set.reps ?? 'no'} reps${w == null ? '' : `, ${esc(fmtNum(w, 2))} ${state.unit}`}${pr ? ', personal record' : ''}${it.set.note ? `. Note: ${esc(it.set.note)}` : ''}. Tap to edit or delete. Swipe right to repeat, left to delete.">
+      aria-label="Set ${n}: ${it.set.secs != null ? esc(fmtSecs(it.set.secs)) : `${it.set.reps ?? 'no'} reps`}${w == null ? '' : `, ${esc(fmtNum(w, 2))} ${state.unit}`}${pr ? ', personal record' : ''}${it.set.note ? `. Note: ${esc(it.set.note)}` : ''}. Tap to edit or delete. Swipe right to repeat, left to delete.">
     <span class="hset-num">${n}</span>
     <span class="hset-when"><span class="hset-time">${esc(time)}${pr ? TROPHY : ''}</span>${rest != null ? `<span class="hset-rest">rest ${esc(fmtRest(rest))}</span>` : ''}</span>
-    <span class="hset-reps">${it.set.reps == null ? '—' : it.set.reps}<small>rep</small></span>
+    <span class="hset-reps">${it.set.secs != null ? `${secsParts(it.set.secs).value}<small>${secsParts(it.set.secs).unit}</small>` : `${it.set.reps == null ? '—' : it.set.reps}<small>rep</small>`}</span>
     <span class="hset-weight">${w == null ? '—' : esc(fmtNum(w, 2))}<small>${w == null ? '' : state.unit}</small></span>
     <span class="hset-chev" aria-hidden="true">›</span>
     ${it.set.note ? `<span class="hset-note">${esc(it.set.note)}</span>` : ''}
@@ -2264,6 +2278,11 @@ function lineChartHtml(title, points, fmt) {
 function chartTabHtml(rec) {
   const u = state.unit;
   const recent = rec.days.slice(-20);
+  if (rec.best.secs) {
+    return `${lineChartHtml('Longest set per day', recent.map((d) => ({ date: d.date, value: d.longest ?? null })), fmtSecs)}
+      ${lineChartHtml('Total time per day', recent.map((d) => ({ date: d.date, value: d.secs ?? null })), fmtSecs)}
+      ${rec.best.weight?.value ? lineChartHtml('Heaviest weight per day', recent.map((d) => ({ date: d.date, value: d.topWeight })), (v) => `${fmtNum(v, 1)} ${u}`) : ''}`;
+  }
   return `${lineChartHtml('Heaviest weight per day', recent.map((d) => ({ date: d.date, value: d.topWeight })), (v) => `${fmtNum(v, 1)} ${u}`)}
     ${lineChartHtml('Total volume per day', recent.map((d) => ({ date: d.date, value: d.volume || null })), (v) => `${Math.round(v).toLocaleString('en-GB')} ${u}`)}
     ${rec.days.length > 20 ? '<p class="hint">Showing the last 20 days.</p>' : ''}`;
@@ -2273,6 +2292,15 @@ function recordsTabHtml(rec) {
   const u = state.unit;
   const row = (label, r, fmt) => `<div class="rec-row"><span class="rec-label">${esc(label)}</span>
       <span class="rec-val">${r ? esc(fmt(r)) : '—'}</span><span class="rec-date">${r ? esc(formatDateShort(r.date)) : ''}</span></div>`;
+  if (rec.best.secs) {
+    return `<section class="card records">
+      ${row('Longest set', rec.best.secs, (r) => fmtSecs(r.value))}
+      ${row('Longest day in total', rec.best.daySecs, (r) => fmtSecs(r.value))}
+      ${rec.best.weight?.value ? row('Heaviest weight', rec.best.weight, (r) => `${fmtNum(r.value, 2)} ${u}`) : ''}
+      ${rec.best.reps ? row('Most reps in a set', rec.best.reps, (r) => `${r.value} reps`) : ''}
+    </section>
+    <p class="hint">${TROPHY} marks a set that beat every earlier set (longer or heavier).</p>`;
+  }
   return `<section class="card records">
     ${row('Heaviest weight', rec.best.weight, (r) => `${fmtNum(r.value, 2)} ${u}`)}
     ${row('Most reps in a set', rec.best.reps, (r) => `${r.value} reps`)}
@@ -2280,6 +2308,37 @@ function recordsTabHtml(rec) {
     ${row('Best day volume', rec.best.dayVolume, (r) => `${Math.round(r.value).toLocaleString('en-GB')} ${u}`)}
   </section>
   <p class="hint">${TROPHY} marks a set that beat every earlier set (heavier, or more reps × weight). A “Volume” badge marks a day with the most total volume so far.</p>`;
+}
+
+// Planks logged before Liftly had time: "were those reps seconds?"
+function repsNoticeHtml(c, sessions, name, stay) {
+  const sets = exerciseSets(sessions, name).map((it) => it.set);
+  const old = sets.filter((s) => s.reps != null && s.secs == null);
+  const pair = `${c.id}|${exerciseKey(name)}`;
+  if (!old.length || stay.includes(pair) || !(isTimedName(name) || sets.some((s) => s.secs != null))) return '';
+  const button = (each, label) => `<button class="btn secondary small" data-action="reps-to-time" data-name="${esc(name)}" data-each="${each}">${label}</button>`;
+  return `<div class="notice"><p>${plural(old.length, 'earlier set')} saved as reps, like “${old[old.length - 1].reps} rep”. What were they?</p>
+    <div class="btn-row">${button(1, 'Seconds')}${button(60, 'Minutes')}<button class="btn ghost small" data-action="reps-stay" data-pair="${esc(pair)}">Reps</button></div></div>`;
+}
+
+async function convertReps(name, each) {
+  const c = selectedClient();
+  if (!c) return;
+  const [workouts, metaAll] = await Promise.all([db.getAll('workouts'), db.getAll('meta')]);
+  // Unsaved edits of these sessions change too, or saving them later would bring the reps back.
+  const drafts = metaAll.filter((m) => String(m.key).startsWith(`draft:${c.id}:`) && m.value?.exercises);
+  const after = { clients: [], plans: [], workouts: repsToTime(workouts, c.id, name, each, Date.now()),
+    meta: drafts.flatMap((m) => repsToTime([{ ...m.value, clientId: c.id }], c.id, name, each, 0).map((x) => ({ ...m, value: { ...m.value, exercises: x.exercises } }))) };
+  await db.putAcross(after);
+  await render();
+  const n = after.workouts.length;
+  undoToast(`${plural(n, 'session')} changed to time`, async () => {
+    if (!(await putBack({ clients: [], plans: [], workouts, meta: metaAll }, after))) return;
+    await render();
+    toast('Undone');
+    await afterChange(`Time undone: ${name}`, c.id);
+  });
+  await afterChange(`${name} changed to time · ${c.name}`, c.id);
 }
 
 async function viewExercise(rawName, ctx = null) {
@@ -2300,7 +2359,7 @@ async function viewExercise(rawName, ctx = null) {
   const backHref = ctx ? `#/plan/${encodeURIComponent(ctx.plan.id)}` : '#/progress/exercises';
   const sub = [c.name, ctx ? ctx.plan.name : '', ctx ? `${ctx.index + 1} of ${ctx.plan.exercises.length}` : ''].filter(Boolean).join(' · ');
 
-  const body = exTab.tab === 'chart' ? chartTabHtml(rec) : exTab.tab === 'records' ? recordsTabHtml(rec) + (rec.days.length ? `<button class="btn secondary block" data-action="ex-rename" data-name="${esc(name)}">Rename or merge</button>` : '') : setsTabHtml(c, sessions, name, today, rec);
+  const body = exTab.tab === 'chart' ? chartTabHtml(rec) : exTab.tab === 'records' ? recordsTabHtml(rec) + (rec.days.length ? `<button class="btn secondary block" data-action="ex-rename" data-name="${esc(name)}">Rename or merge</button>` : '') : repsNoticeHtml(c, sessions, name, await db.getMeta('repsStay', [])) + setsTabHtml(c, sessions, name, today, rec);
   const html = `<header class="navbar">
       <a class="nav-btn" href="${backHref}" data-action="nav-back" aria-label="Back">${ICONS.back}</a>
       <div class="nav-title"><h1 class="nav-name">${esc(name)}</h1><div class="nav-sub">${esc(sub)} · ${state.unit}</div></div>
@@ -2342,8 +2401,8 @@ async function repeatLastSet(name) {
   if (!c) return;
   const sessions = await db.getByClient('workouts', c.id);
   const prev = previousSet(sessions, name);
-  if (!prev || (prev.set.reps == null && prev.set.weight == null)) { toast('No earlier set to copy yet. Tap + to log one.'); return; }
-  await logNewSet(c, name, { reps: prev.set.reps, weight: prev.set.weight, ...(prev.set.note ? { note: prev.set.note } : {}) }, prev.unit, 'Same as last set', true);
+  if (!prev || !hasNumbers(prev.set)) { toast('No earlier set to copy yet. Tap + to log one.'); return; }
+  await logNewSet(c, name, { reps: prev.set.reps, weight: prev.set.weight, ...(prev.set.secs != null ? { secs: prev.set.secs } : {}), ...(prev.set.note ? { note: prev.set.note } : {}) }, prev.unit, 'Same as last set', true);
 }
 
 // ---------- The set sheet: add a set, or edit / delete one ----------
@@ -2363,17 +2422,27 @@ async function openSetSheet({ mode, name, sessionId = null, ex = null, idx = nul
     unit = w.unit; // edit in the unit it was saved in, so nothing is converted by accident
   }
   const p = previousSet(sessions, name, mode === 'edit' ? { sessionId, ex, idx } : null);
-  const prev = p ? { reps: p.set.reps, weight: p.set.weight == null ? null : Math.round(convert(p.set.weight, p.unit, unit) * 100) / 100 } : null;
-  const v = values || (current ? { reps: numText(current.reps), weight: numText(current.weight), note: current.note || '' } : { reps: '', weight: '', note: '' });
+  const prev = p ? { reps: p.set.reps, secs: p.set.secs ?? null, weight: p.set.weight == null ? null : Math.round(convert(p.set.weight, p.unit, unit) * 100) / 100 } : null;
+  const v = values || (current ? { reps: numText(current.reps), weight: numText(current.weight), note: current.note || '', ...timeBoxes(current.secs) } : { reps: '', weight: '', note: '', min: '', sec: '' });
+  const timed = values ? values.timed : current ? current.secs != null : wantsTime(name, exerciseSets(sessions, name).map((it) => it.set));
+  const grey = mode === 'add' && prev?.secs != null ? timeBoxes(prev.secs) : { min: '', sec: '' };
   closeOverlay();
   overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
     <form class="sheet set-sheet" role="dialog" aria-modal="true" aria-label="${mode === 'add' ? 'Log a set' : 'Edit set'}" data-form="set-sheet" novalidate
       data-mode="${mode}" data-name="${esc(name)}" data-unit="${unit}" data-session="${esc(sessionId || '')}" data-ex="${ex ?? ''}" data-set="${idx ?? ''}"
-      data-prev-reps="${prev?.reps ?? ''}" data-prev-weight="${prev?.weight ?? ''}" data-prev-note="${esc(p?.set.note || '')}">
+      data-prev-reps="${prev?.reps ?? ''}" data-prev-secs="${prev?.secs ?? ''}" data-timed="${timed ? '1' : ''}" data-prev-weight="${prev?.weight ?? ''}" data-prev-note="${esc(p?.set.note || '')}">
       <div class="row-between"><h2 class="no-margin">${mode === 'add' ? esc(name) : `Edit set · ${esc(name)}`}</h2>
         <button type="button" class="btn ghost small" data-action="close-overlay">Cancel</button></div>
+      <div class="segmented kind-switch">
+        <button type="button" data-action="sheet-kind" data-timed="" class="${timed ? '' : 'on'}" aria-pressed="${!timed}">Reps</button>
+        <button type="button" data-action="sheet-kind" data-timed="1" class="${timed ? 'on' : ''}" aria-pressed="${timed}">Time</button></div>
       <div class="quick-grid">
-        <div class="field"><label for="ss-reps">Reps</label><div class="stepper">
+        <div class="field time-field"${timed ? '' : ' hidden'}><span class="time-label">Time</span><div class="stepper">
+          <button type="button" data-action="sheet-step" data-k="secs" data-d="-1" aria-label="5 seconds less">−</button>
+          <input type="text" inputmode="numeric" name="min" id="ss-min" value="${esc(v.min)}" placeholder="${grey.min}" maxlength="3" autocomplete="off" aria-label="Minutes"><span class="time-unit">min</span>
+          <input type="text" inputmode="numeric" name="sec" id="ss-sec" value="${esc(v.sec)}" placeholder="${grey.sec}" maxlength="4" autocomplete="off" aria-label="Seconds"><span class="time-unit">sec</span>
+          <button type="button" data-action="sheet-step" data-k="secs" data-d="1" aria-label="5 seconds more">+</button></div></div>
+        <div class="field reps-field"${timed ? ' hidden' : ''}><label for="ss-reps">Reps</label><div class="stepper">
           <button type="button" data-action="sheet-step" data-k="reps" data-d="-1" aria-label="Less reps">−</button>
           <input type="text" inputmode="numeric" name="reps" id="ss-reps" value="${esc(v.reps)}" placeholder="${mode === 'add' ? esc(numText(prev?.reps)) : ''}" autocomplete="off">
           <button type="button" data-action="sheet-step" data-k="reps" data-d="1" aria-label="More reps">+</button></div></div>
@@ -2384,14 +2453,37 @@ async function openSetSheet({ mode, name, sessionId = null, ex = null, idx = nul
       </div>
       <label class="field note-field"><span>Note <span class="hint">optional</span></span>
         <input type="text" name="note" id="ss-note" value="${esc(v.note || '')}" maxlength="${SET_NOTE_MAX}" placeholder="e.g. slow tempo, left knee sore" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"></label>
-      ${mode === 'add' && prev ? `<button type="button" class="same-btn" data-action="sheet-same">↺ Same as last set: ${esc([prev.reps ?? '—', prev.weight ? `${fmtNum(prev.weight, 2)}\u00a0${unit}` : ''].filter(Boolean).join(' × '))}${prev.weight ? '' : ' reps'}</button>` : ''}
+      ${mode === 'add' && prev ? `<button type="button" class="same-btn" data-action="sheet-same">↺ Same as last set: ${esc([prev.secs != null ? fmtSecs(prev.secs) : prev.reps ?? '—', prev.weight ? `${fmtNum(prev.weight, 2)}\u00a0${unit}` : ''].filter(Boolean).join(' × '))}${prev.weight || prev.secs != null ? '' : ' reps'}</button>` : ''}
       <div class="field-error" id="ss-error" aria-live="polite"></div>
       <button type="submit" class="btn primary block">${mode === 'add' ? 'Save set' : 'Save changes'}</button>
       ${mode === 'edit' ? '<button type="button" class="btn danger-outline block" data-action="delete-set">Delete set</button>' : ''}
     </form>`;
   document.body.classList.add('no-scroll');
-  const first = overlayRoot.querySelector(mode === 'add' ? '#ss-reps' : '#ss-reps');
+  const first = overlayRoot.querySelector(timed ? '#ss-sec' : '#ss-reps');
   if (first) first.focus();
+}
+
+// Seconds -> what the Min and Sec boxes show.
+function timeBoxes(secs) {
+  if (secs == null) return { min: '', sec: '' };
+  return { min: secs >= 60 ? String(Math.floor(secs / 60)) : '', sec: String(secs % 60) };
+}
+
+// Reps | Time at the top of the set sheet.
+function sheetKind(form, timed) {
+  form.dataset.timed = timed ? '1' : '';
+  form.querySelector('.time-field').hidden = !timed;
+  form.querySelector('.reps-field').hidden = timed;
+  form.querySelectorAll('.kind-switch button').forEach((b) => { const on = !!b.dataset.timed === timed; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  form.querySelector('#ss-error').textContent = '';
+  form.elements[timed ? 'sec' : 'reps'].focus();
+}
+
+// The time in the sheet. Adding with both boxes empty means the grey time; one box typed means only that.
+function sheetTime(form) {
+  const { min, sec } = form.elements;
+  const empty = !min.value.trim() && !sec.value.trim();
+  return empty && form.dataset.mode === 'add' ? readTime(min.placeholder, sec.placeholder) : readTime(min.value, sec.value);
 }
 
 // One line of text: spaces tidied, at most SET_NOTE_MAX characters.
@@ -2403,6 +2495,13 @@ function cleanNote(text) {
 function sheetStep(el) {
   const form = el.closest('form');
   const k = el.dataset.k;
+  if (k === 'secs') {
+    const t = sheetTime(form);
+    const boxes = timeBoxes(Math.min(MAX_SECS, Math.max(5, ((t.ok ? t.value : null) ?? 0) + Number(el.dataset.d) * 5)));
+    for (const b of ['min', 'sec']) { form.elements[b].value = boxes[b]; form.elements[b].removeAttribute('aria-invalid'); }
+    if (!form.elements.weight.value && form.elements.weight.placeholder) form.elements.weight.value = form.elements.weight.placeholder;
+    return;
+  }
   const input = form.elements[k];
   const typed = parseNumberInput(input.value, { whole: k === 'reps' });
   const hint = parseNumberInput(input.placeholder, { whole: k === 'reps' });
@@ -2417,6 +2516,11 @@ function sheetStep(el) {
 }
 
 function sheetSame(form) {
+  const secs = form.dataset.prevSecs;
+  sheetKind(form, secs !== '');
+  const boxes = timeBoxes(secs === '' ? null : Number(secs));
+  form.elements.min.value = boxes.min;
+  form.elements.sec.value = boxes.sec;
   form.elements.reps.value = form.dataset.prevReps;
   form.elements.weight.value = form.dataset.prevWeight;
   if (!form.elements.note.value.trim()) form.elements.note.value = form.dataset.prevNote; // a note already typed stays
@@ -2428,18 +2532,23 @@ function sheetSame(form) {
 function readSheet(form) {
   const err = form.querySelector('#ss-error');
   const typed = (k) => (form.dataset.mode === 'add' && !form.elements[k].value.trim() ? form.elements[k].placeholder : form.elements[k].value);
-  const reps = parseNumberInput(typed('reps'), { whole: true });
+  const timed = !!form.dataset.timed;
+  const reps = timed ? { ok: true, value: null } : parseNumberInput(typed('reps'), { whole: true });
+  const time = timed ? sheetTime(form) : { ok: true, value: null };
   const weight = parseNumberInput(typed('weight'), { whole: false });
   const problems = [];
   if (!reps.ok) problems.push(`Reps: ${reps.error}`);
+  if (!time.ok) problems.push(`Time: ${time.error}`);
+  if (timed && time.ok && time.value == null) problems.push('Enter the time');
   if (!weight.ok) problems.push(`Weight: ${weight.error}`);
-  if (reps.ok && weight.ok && reps.value == null && weight.value == null) problems.push('Enter the reps (and weight, if any)');
+  if (!timed && reps.ok && weight.ok && reps.value == null && weight.value == null) problems.push('Enter the reps (and weight, if any)');
   const mark = (el, bad) => (bad ? el.setAttribute('aria-invalid', 'true') : el.removeAttribute('aria-invalid'));
   mark(form.elements.reps, !reps.ok || (reps.value == null && weight.value == null));
+  for (const b of ['min', 'sec']) mark(form.elements[b], timed && (!time.ok || time.value == null));
   mark(form.elements.weight, !weight.ok);
   if (problems.length) { err.textContent = problems.join(' · '); return null; }
   const note = cleanNote(form.elements.note?.value);
-  return { reps: reps.value, weight: weight.value, ...(note ? { note } : {}) };
+  return { reps: reps.value, weight: weight.value, ...(timed ? { secs: time.value } : {}), ...(note ? { note } : {}) };
 }
 
 // Typo check: much higher or lower than the set before? Returns true to go ahead.
@@ -2447,9 +2556,10 @@ async function confirmNotTypo(form, value) {
   const prev = {
     reps: form.dataset.prevReps === '' ? null : Number(form.dataset.prevReps),
     weight: form.dataset.prevWeight === '' ? null : Number(form.dataset.prevWeight),
+    secs: form.dataset.prevSecs === '' ? null : Number(form.dataset.prevSecs),
   };
   const odd = [];
-  for (const field of ['reps', 'weight']) {
+  for (const field of ['reps', 'secs', 'weight']) {
     const v = value[field];
     const p = prev[field];
     if (v == null || p == null || v <= 0 || p <= 0) continue;
@@ -2466,10 +2576,10 @@ async function saveSetSheet(form) {
   if (!value) return;
   const { mode, name } = form.dataset;
   const reopen = { mode, name, sessionId: form.dataset.session || null, ex: form.dataset.ex === '' ? null : Number(form.dataset.ex),
-    idx: form.dataset.set === '' ? null : Number(form.dataset.set), values: { reps: form.elements.reps.value, weight: form.elements.weight.value, note: form.elements.note?.value || '' } };
+    idx: form.dataset.set === '' ? null : Number(form.dataset.set), values: { timed: !!form.dataset.timed, min: form.elements.min.value, sec: form.elements.sec.value, reps: form.elements.reps.value, weight: form.elements.weight.value, note: form.elements.note?.value || '' } };
   if (!(await confirmNotTypo(form, value))) { await openSetSheet(reopen); return; } // "Go back": keep what was typed
   // The message says what was saved, since some of it may not have been typed.
-  const what = [value.reps == null ? '' : value.weight ? value.reps : plural(value.reps, 'rep'), value.weight ? `${fmtNum(value.weight, 2)}\u00a0${state.unit}` : ''].filter(Boolean).join(' × ');
+  const what = [value.secs != null ? fmtSecs(value.secs) : value.reps == null ? '' : value.weight ? value.reps : plural(value.reps, 'rep'), value.weight ? `${fmtNum(value.weight, 2)}\u00a0${state.unit}` : ''].filter(Boolean).join(' × ');
   if (mode === 'add') await logNewSet(c, name, value, state.unit, `Set saved${what ? ` · ${what}` : ''}`);
   else await editSet(c, reopen, value);
 }
@@ -2514,7 +2624,7 @@ async function removeCopiedNote(c, sessionId, name, at) {
   if (ex < 0) { toast('That set no longer exists'); return; }
   const idx = w.exercises[ex].sets.findIndex((x) => x.at === at);
   const set = w.exercises[ex].sets[idx];
-  await editSet(c, { sessionId, name, ex, idx }, { reps: set.reps, weight: set.weight }, 'Note removed');
+  await editSet(c, { sessionId, name, ex, idx }, { reps: set.reps, weight: set.weight, secs: set.secs }, 'Note removed');
 }
 
 // Finds the set again (it may have changed since the sheet opened) and checks that the
@@ -2538,6 +2648,7 @@ async function editSet(c, ref, value, message = 'Set updated') {
   if (!w) return;
   const set = w.exercises[ref.ex].sets[ref.idx];
   const changed = { ...set, reps: value.reps, weight: value.weight }; // keeps its time
+  if (value.secs != null) changed.secs = value.secs; else delete changed.secs;
   if (value.note) changed.note = value.note; else delete changed.note;
   w.exercises[ref.ex].sets[ref.idx] = changed;
   w.updatedAt = Date.now();
@@ -2717,10 +2828,11 @@ async function swipeRepeat(row) {
   if (!c) return;
   const reps = row.dataset.reps === '' ? null : Number(row.dataset.reps);
   const weight = row.dataset.weight === '' ? null : Number(row.dataset.weight);
-  if (reps == null && weight == null) return;
+  const secs = row.dataset.secs === '' ? null : Number(row.dataset.secs);
+  if (!hasNumbers({ reps, weight, secs })) return;
   unlockSound();
   const note = cleanNote(row.dataset.note);
-  await logNewSet(c, row.dataset.name, { reps, weight, ...(note ? { note } : {}) }, row.dataset.unit || state.unit, 'Set repeated', true);
+  await logNewSet(c, row.dataset.name, { reps, weight, ...(secs != null ? { secs } : {}), ...(note ? { note } : {}) }, row.dataset.unit || state.unit, 'Set repeated', true);
 }
 
 // ===================================================================
@@ -3900,6 +4012,9 @@ const actions = {
     else location.hash = el.getAttribute('href');
   },
   'edit-set': (el) => openSetSheet({ mode: 'edit', name: el.dataset.name, sessionId: el.dataset.session, ex: Number(el.dataset.ex), idx: Number(el.dataset.set) }),
+  'sheet-kind': (el) => sheetKind(el.closest('form'), !!el.dataset.timed),
+  'reps-to-time': (el) => convertReps(el.dataset.name, Number(el.dataset.each)),
+  'reps-stay': async (el) => { await db.setMeta('repsStay', [...await db.getMeta('repsStay', []), el.dataset.pair]); await render(); },
   'sheet-same': (el) => sheetSame(el.closest('form')),
   'delete-set': (el) => deleteSet(el.closest('form')),
   // Buttons revealed by swiping a set row, and Undo in the toast
@@ -3947,7 +4062,7 @@ const actions = {
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
 const SLOW_ACTIONS = new Set(['cloud-on', 'cloud-confirm', 'cloud-now', 'cloud-off', 'cloud-restore', 'cloud-pick', 'end-session', 'save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'add-set-open', 'edit-set', 'delete-set', 'restore-snapshot',
-  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'client-swipe-delete', 'plan-copy', 'ex-rename', 'ex-not-same', 'pack-new', 'pack-renew', 'pack-edit', 'pack-missed', 'pack-fix', 'pack-delete', 'pack-unmiss', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
+  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'client-swipe-delete', 'plan-copy', 'reps-to-time', 'reps-stay', 'ex-rename', 'ex-not-same', 'pack-new', 'pack-renew', 'pack-edit', 'pack-missed', 'pack-fix', 'pack-delete', 'pack-unmiss', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
 
 async function onClick(e) {
   // The click that ends a swipe is not a tap. A tap on an open row's set closes the row.

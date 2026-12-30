@@ -10,6 +10,7 @@ import {
 import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
 import { isDateStr, relativeDate, foldText } from '../js/util.js';
 import { makeCode, readCode, keysFor, seal, unseal } from '../js/cloud.js';
+import { isTimedName, wantsTime, fmtSecs, readTime, repsToTime } from '../js/timed.js';
 import { renameExercise, similarExercises } from '../js/names.js';
 import { packStatus, adjustFor, readCount, commonSizes, validPack } from '../js/packages.js';
 import {
@@ -646,6 +647,38 @@ await test('All exercises and exercise history: newest first, grouped by name', 
   assertEqual(exerciseHistory(withFuture, 'Squat', '2026-12-06').map((x) => x.sessionId), ['b', 'a'], 'future session not in history');
   assert(!loggedExercises(withFuture, '2026-12-06').some((x) => x.name === 'Sprint'), 'future-only exercise not listed');
   assert(loggedExercises(withFuture, '2026-12-06').find((x) => x.name === 'Squat').count === 2, 'future session not counted');
+});
+
+await test('Timed sets: names, boxes, totals, records, summaries and backups', async () => {
+  for (const n of ['Plank', 'side plank', 'Wall Sit', 'Hollow Hold', 'Treadmill', 'Assault Bike', 'Weighted  Plank']) assert(isTimedName(n), n);
+  for (const n of ['Plank Row', 'Hang Clean', 'Household', 'Bike Crunch', 'Bicycle Crunch', 'Back Squat', 'Hold Up Press']) assert(!isTimedName(n), n);
+  assertEqual([wantsTime('Plank', []), wantsTime('Plank', [{ reps: 45 }]), wantsTime('Squat', [{ secs: 30 }]), wantsTime('Plank', [{ secs: 30 }, { reps: 5 }])], [true, true, true, false], 'which box to show');
+  assertEqual([45, 60, 90, 1200].map(fmtSecs), ['45\u00a0s', '1:00\u00a0min', '1:30\u00a0min', '20:00\u00a0min'], 'shown');
+  assertEqual([['', ''], ['1', '30'], ['', '90'], ['20', ''], ['0', '0'], ['x', ''], ['999', '']].map((x) => readTime(...x)).map((r) => (r.ok ? r.value : 'no')), [null, 90, 90, 1200, 'no', 'no', 'no'], 'typed');
+  const ses = (date, sets) => ({ id: date, clientId: 'a', date, unit: 'kg', exercises: [{ name: 'Plank', sets }] });
+  const t = (secs, at, weight = null) => ({ reps: null, weight, secs, at });
+  const list = [ses('2026-12-01', [t(30, 1), t(40, 2)]), ses('2026-12-05', [t(50, 3), t(45, 4)])];
+  const rec = exerciseRecords(list, 'Plank', 'kg', '2026-12-06');
+  assertEqual([rec.best.secs.value, rec.best.daySecs.value, rec.prSets.size, rec.prDays.size, rec.best.setVolume], [50, 95, 2, 0, null], 'records');
+  const c = compareLatest(exerciseHistory(list, 'Plank', '2026-12-06'), 'kg', '2026-12-06');
+  assertEqual([c.timed, c.time.diff, c.longest.diff, c.sets.dir], [true, 25, 10, 'same'], 'compared');
+  const sum = daySummary(list, '2026-12-05', 'kg', '2026-12-06');
+  assertEqual([sum.sets, sum.reps, sum.volume, setsSummaryLines(sum.details[0].sets, 'kg')], [2, 0, 0, ['50\u00a0s, 45\u00a0s']], 'the day');
+  assertEqual(setsSummaryLines([t(45, 1, 10), t(45, 2, 10)], 'kg'), ['2 sets: 45\u00a0s 10 kg'], 'with weight');
+  assertEqual(addSetToToday(list, { clientId: 'a', name: 'plank', set: t(60, 9), unit: 'kg', today: '2026-12-05', newId: () => 'n', now: 9 }).exercises[0].sets[2], { reps: null, weight: null, secs: 60, at: 9 }, 'added');
+  const old = [ses('2026-12-02', [{ reps: 45, weight: 0, at: 5, note: 'x' }, t(20, 6)]), { ...ses('2026-12-03', [{ reps: 9, weight: 1 }]), clientId: 'b' }];
+  assertEqual(repsToTime(old, 'a', 'PLANK', 1, 7).map((w) => w.exercises[0].sets), [[{ reps: null, weight: 0, at: 5, note: 'x', secs: 45 }, t(20, 6)]], 'reps were seconds');
+  assertEqual(repsToTime(old, 'a', 'Plank', 60, 7)[0].exercises[0].sets[0].secs, 2700, 'or minutes');
+  assertEqual(old[0].exercises[0].sets[0].reps, 45, 'original kept');
+  await freshDb();
+  const data = sampleData('t');
+  data.workouts[0].exercises.push({ name: 'Plank', sets: [t(45, 5)] });
+  await seed(data);
+  const file = throughFile(await buildBackup());
+  await freshDb();
+  await restoreBackup(file);
+  assertEqual(await readAll(), data, 'backup and restore');
+  for (const bad of [0, -5, 1.5, '45', 99999]) { const f = throughFile(wrap(data)); f.data.workouts[0].exercises.at(-1).sets[0].secs = bad; assert(!validateBackup(f).ok, `accepted ${bad}`); }
 });
 
 await test('Compared to previous: during a session, set for set; whole sessions once it is over', () => {

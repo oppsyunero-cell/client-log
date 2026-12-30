@@ -709,3 +709,11 @@ main > .notice:first-child { margin-top: 56px; }
 .row.row-button + .row, .row + .row.row-button { border-top: 0.5px solid var(--line); }
 
 details.more > summary { min-height: 44px; display: flex; align-items: center; color: var(--accent); font-weight: 600; cursor: pointer; }
+
+/* Timed sets (v2.5) */
+.kind-switch { margin: 12px 0 0; }
+.time-field { grid-column: 1 / -1; }
+.time-field[hidden], .reps-field[hidden] { display: none; }
+.time-label { display: block; }
+.stepper .time-unit { flex: none; align-self: center; color: var(--muted); font-size: 15px; padding-right: 10px; }
+.kind-switch + .quick-grid:has(.time-field:not([hidden])) .field:last-child { grid-column: 1 / -1; }

@@ -1,6 +1,7 @@
 // workouts.js — calculations for sessions, exercises and workout plans (kept separate so they can be tested).
 
 import { convert } from './units.js';
+import { hasNumbers, fmtSecs } from './timed.js';
 import { todayStr, parseDate } from './util.js';
 
 export function setCount(workout) {
@@ -120,7 +121,10 @@ export function exerciseNumbers(entry, unit) {
       volume += s.reps * convert(s.weight, s.unit || entry.unit, unit);
     }
   }
-  return { sets: entry.sets.length, reps, volume, perRep: weightedReps ? volume / weightedReps : null };
+  const times = entry.sets.filter((s) => s.secs != null).map((s) => s.secs);
+  const time = times.reduce((a, b) => a + b, 0);
+  return { sets: entry.sets.length, reps, volume, perRep: weightedReps ? volume / weightedReps : null,
+    time: times.length ? time : null, longest: times.length ? Math.max(...times) : null, avgTime: times.length ? time / times.length : null };
 }
 
 // "Compared to previous": the latest session with sets vs the one before it (future dates ignored).
@@ -150,6 +154,10 @@ export function compareLatest(history, unit, today = todayStr(), live = false) {
     reps: one(a.reps, b.reps, 0),
     volume: one(a.volume, b.volume, 0),
     perRep: one(a.perRep, b.perRep, 1),
+    timed: a.time != null, // seconds instead of reps: these three matter then
+    time: one(a.time, b.time, 0),
+    longest: one(a.longest, b.longest, 0),
+    avgTime: one(a.avgTime, b.avgTime, 0),
   };
 }
 
@@ -169,7 +177,7 @@ export function addSetToToday(sessions, { clientId, name, set, unit, today, newI
   let ex = null;
   for (const e of w.exercises) if (exerciseKey(e.name) === key) ex = e; // the last matching one
   if (!ex) { ex = { name: name.trim(), sets: [] }; w.exercises.push(ex); }
-  ex.sets.push({ reps: set.reps, weight, ...(set.at != null ? { at: set.at } : {}), ...(set.note ? { note: set.note } : {}) });
+  ex.sets.push({ reps: set.reps, weight, ...(set.secs != null ? { secs: set.secs } : {}), ...(set.at != null ? { at: set.at } : {}), ...(set.note ? { note: set.note } : {}) });
   delete w.endedAt; // a set after "End" carries the session on
   w.updatedAt = now;
   return w;
@@ -219,7 +227,7 @@ export function previousSets(sessions, name, { date, excludeId = null, createdAt
 
 // Finds numbers that look like typos: a set's reps or weight more than 3× or less than 1/3
 // of the same set last time (set 1 vs set 1...; extra sets are compared with last time's last set).
-// `exercises` are in `unit`. Returns [{ exercise, set (0-based), field: 'reps'|'weight',
+// `exercises` are in `unit`. Returns [{ exercise, set (0-based), field: 'reps'|'secs'|'weight',
 // value, previous (in `unit`), direction: 'higher'|'lower' }].
 export function unusualSets(exercises, unit, sessions, { date, excludeId = null, createdAt = Infinity }) {
   const out = [];
@@ -228,7 +236,7 @@ export function unusualSets(exercises, unit, sessions, { date, excludeId = null,
     if (!prev) continue;
     ex.sets.forEach((s, j) => {
       const p = prev.sets[Math.min(j, prev.sets.length - 1)];
-      for (const field of ['reps', 'weight']) {
+      for (const field of ['reps', 'secs', 'weight']) {
         const value = s[field];
         let previous = p[field];
         if (value == null || previous == null || value <= 0 || previous <= 0) continue;
@@ -308,7 +316,7 @@ export function groupDays(sessions) {
 
 // Personal records for one exercise, up to `today`, in `unit`.
 //   prSets: Set of "sessionId:ex:idx" for sets that beat every earlier set of this exercise,
-//           by heavier weight or bigger set volume (reps × weight). The very first set isn't a record.
+//           by heavier weight, bigger set volume (reps × weight) or, for timed sets, a longer time. The very first set isn't a record.
 //   prDays: Set of dates whose total volume beat every earlier day (the first day isn't a record).
 //   best:   { weight, reps, setVolume, dayVolume }, each { value, date } or null.
 //   days:   [{ date, topWeight, volume }] oldest first, for the chart (days with sets only).
@@ -316,27 +324,31 @@ export function exerciseRecords(sessions, name, unit, today = todayStr()) {
   const items = exerciseSets(pastSessions(sessions, today), name);
   const prSets = new Set();
   const prDays = new Set();
-  const best = { weight: null, reps: null, setVolume: null, dayVolume: null };
+  const best = { weight: null, reps: null, setVolume: null, dayVolume: null, secs: null, daySecs: null };
   const byDay = new Map();
   let maxW = null;
   let maxV = null;
+  let maxS = null;
   let seen = 0;
   for (const it of items) {
-    const { reps, weight } = it.set;
+    const { reps, weight, secs = null } = it.set;
     const w = weight == null ? null : convert(weight, it.unit, unit);
     const v = reps != null && w != null ? reps * w : null;
-    if (seen > 0 && ((w != null && maxW != null && w > maxW) || (v != null && maxV != null && v > maxV))) {
+    if (seen > 0 && ((w != null && maxW != null && w > maxW) || (v != null && maxV != null && v > maxV) || (secs != null && maxS != null && secs > maxS))) {
       prSets.add(`${it.sessionId}:${it.ex}:${it.idx}`);
     }
     if (w != null && (maxW == null || w > maxW)) maxW = w;
     if (v != null && (maxV == null || v > maxV)) maxV = v;
-    if (reps != null || w != null) seen += 1;
+    if (secs != null && (maxS == null || secs > maxS)) maxS = secs;
+    if (hasNumbers(it.set)) seen += 1;
+    if (secs != null && (!best.secs || secs > best.secs.value)) best.secs = { value: secs, date: it.date };
     if (w != null && (!best.weight || w > best.weight.value)) best.weight = { value: w, date: it.date };
     if (reps != null && (!best.reps || reps > best.reps.value)) best.reps = { value: reps, date: it.date };
     if (v != null && (!best.setVolume || v > best.setVolume.value)) best.setVolume = { value: v, date: it.date, reps, weight: w };
-    const d = byDay.get(it.date) || { date: it.date, topWeight: null, volume: 0, sets: 0 };
+    const d = byDay.get(it.date) || { date: it.date, topWeight: null, volume: 0, sets: 0, secs: 0, longest: null };
     if (w != null && (d.topWeight == null || w > d.topWeight)) d.topWeight = w;
     if (v != null) d.volume += v;
+    if (secs != null) { d.secs += secs; d.longest = Math.max(d.longest ?? 0, secs); }
     d.sets += 1;
     byDay.set(it.date, d);
   }
@@ -347,7 +359,8 @@ export function exerciseRecords(sessions, name, unit, today = todayStr()) {
     if (maxDay == null || d.volume > maxDay) maxDay = d.volume;
     if (d.volume > 0 && (!best.dayVolume || d.volume > best.dayVolume.value)) best.dayVolume = { value: d.volume, date: d.date };
   });
-  return { prSets, prDays, best, days: days.map(({ date, topWeight, volume }) => ({ date, topWeight, volume })) };
+  for (const d of days) if (d.secs > 0 && (!best.daySecs || d.secs > best.daySecs.value)) best.daySecs = { value: d.secs, date: d.date };
+  return { prSets, prDays, best, days: days.map(({ date, topWeight, volume, secs, longest }) => ({ date, topWeight, volume, ...(longest != null ? { secs, longest } : {}) })) };
 }
 
 // ===================================================================
@@ -372,9 +385,9 @@ export function daySummary(sessions, date, unit, today = todayStr()) {
       if (!byName.has(key)) { byName.set(key, { name: e.name.trim(), sets: [], first: Infinity }); order.push(key); }
       const d = byName.get(key);
       e.sets.forEach((s, idx) => {
-        if (s.reps == null && s.weight == null) return;
+        if (!hasNumbers(s)) return;
         const weight = s.weight == null ? null : convert(s.weight, w.unit, unit);
-        d.sets.push({ reps: s.reps ?? null, weight, at: s.at ?? null, ref: `${w.id}:${ex}:${idx}` });
+        d.sets.push({ reps: s.reps ?? null, weight, ...(s.secs != null ? { secs: s.secs } : {}), at: s.at ?? null, ref: `${w.id}:${ex}:${idx}` });
         if (s.at != null) { timed.push(s.at); d.first = Math.min(d.first, s.at); }
       });
     });
@@ -409,7 +422,7 @@ export function daySummary(sessions, date, unit, today = todayStr()) {
       : timed.length >= 2 ? timed[timed.length - 1] - timed[0] : null,
     avgRestMs: gaps.length ? Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length) : null,
     prs,
-    details: details.map((d) => ({ name: d.name, sets: d.sets.map(({ reps: r, weight }) => ({ reps: r, weight })) })),
+    details: details.map((d) => ({ name: d.name, sets: d.sets.map(({ reps: r, weight, secs }) => ({ reps: r, weight, ...(secs != null ? { secs } : {}) })) })),
   };
 }
 
@@ -421,6 +434,12 @@ export function setsSummaryLines(sets, unit, fmt = (n) => String(n)) {
   const sameW = sets.every((s) => s.weight === sets[0].weight);
   const sameR = sets.every((s) => s.reps === sets[0].reps);
   const r = (x) => (x == null ? '—' : x);
+  if (sets.some((s) => s.secs != null)) { // timed: "3 sets: 45 s", "45 s, 50 s 10 kg"
+    const one = (s) => (s.secs != null ? fmtSecs(s.secs) : `${r(s.reps)} rep`);
+    const kg = (s) => (s.weight ? w(s.weight) : ''); // 0 kg says nothing for a hold
+    if (sets.length > 1 && sameW && sets.every((s) => one(s) === one(sets[0]))) return [`${sets.length} sets: ${one(sets[0])}${kg(sets[0])}`];
+    return sameW ? [`${sets.map(one).join(', ')}${kg(sets[0])}`] : sets.map((s) => `${one(s)}${kg(s)}`);
+  }
   if (sets.length > 1 && sameW && sameR) return [`${sets.length} sets: ${r(sets[0].reps)} rep${w(sets[0].weight)}`];
   if (sets.length > 1 && sameW) return [`${sets[0].weight == null ? '' : `${fmt(sets[0].weight)} ${unit}: `}${sets.map((s) => r(s.reps)).join(', ')} rep`];
   return sets.map((s) => `${r(s.reps)} rep${w(s.weight)}`);
