@@ -15,7 +15,8 @@ See [PLAN.md](PLAN.md) for the full plan and what's coming in v2.
 
 ## Logging at the gym
 
-- Each exercise has its own screen: today’s sets at the top, earlier days below with **Compared to previous**.
+- Each exercise has its own screen: today’s sets at the top, earlier days below with **Compared to previous**. During a session it compares set for set (your first 2 sets with the first 2 last time); after **End** it compares the whole session.
+- **Rename or merge** (exercise → trophy tab): fixes a misspelled name everywhere at once, or joins two spellings into one history. Progress → Exercises points out names that look alike.
 - Tap the big green **+** to log a set (reps and weight; last set’s numbers show as grey hints; **Same as last time** copies them). It is saved straight away, with the time.
 - Tap a set to change or delete it. **Next exercise ›** and **‹ Previous** move through the workout.
 - **Swipe a set** left for red **Delete** (deleted at once, with **Undo** for 5 seconds) or right for green **Repeat** (logs the same set again today, note included, and starts the rest timer; **Remove note** takes the copied note off). A short swipe shows the button; a long swipe does it straight away.
@@ -124,6 +125,7 @@ Data you enter in the computer preview stays in that browser only.
 | `js/backup.js` | Export, import checks, all-or-nothing restore, undo |
 | `js/units.js` | kg / lb conversion for display, and strict number-box checking |
 | `js/util.js` | Small helpers for dates and safe text |
+| `js/names.js` | Renaming and merging exercises, spotting look-alike names |
 | `js/workouts.js` | Session and exercise calculations: volume, stats, days, sets per exercise, rest between sets, Compared to previous |
 | `js/timer.js` | Rest timer arithmetic (worked out from timestamps) |
 | `sw.js` | Service worker: keeps the app working offline |

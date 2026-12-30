@@ -124,6 +124,18 @@ export async function putMany(store, values) {
   changed(store);
 }
 
+// Saves records in several stores in one transaction (all or nothing): { workouts: [...], plans: [...] }.
+export async function putAcross(changes) {
+  const stores = Object.keys(changes).filter((s) => changes[s].length);
+  if (!stores.length) return;
+  const d = await openDB();
+  const tx = d.transaction(stores, 'readwrite');
+  const done = finished(tx);
+  for (const s of stores) for (const v of changes[s]) tx.objectStore(s).put(v);
+  await done;
+  changed(stores.find((s) => DATA_STORES.includes(s)));
+}
+
 // Saves one record plus some meta records (e.g. a draft) in one transaction.
 export async function putWithMeta(store, value, metaRecords) {
   const d = await openDB();

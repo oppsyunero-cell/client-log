@@ -30,10 +30,11 @@ import {
   unusualSets, UNUSUAL_FACTOR, exerciseSets, restGaps, previousSet, groupDays, exerciseRecords, daySummary, setsSummaryLines,
 } from './workouts.js';
 import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.js';
+import { renameExercise, similarExercises } from './names.js';
 import { packStatus, adjustFor, readCount, commonSizes, PACK_MAX } from './packages.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.4.0';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -77,7 +78,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v40';
+const APP_BUILD = 'client-log-v41';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1684,7 +1685,11 @@ async function viewProgress(tab) {
 
   // Exercises: every exercise this client has logged; tap one for its history.
   const list = loggedExercises(allWorkouts);
-  return head + (list.length ? exerciseListHtml(list)
+  const same = similarExercises(list, await db.getMeta('notSameExercise', []))[0];
+  const hint = same ? `<div class="notice"><p><strong>${esc(same.other)}</strong> and <strong>${esc(same.keep)}</strong> look like the same exercise.</p>
+      <div class="btn-row"><button class="btn primary small" data-action="ex-rename" data-name="${esc(same.other)}" data-to="${esc(same.keep)}">Merge…</button>
+      <button class="btn ghost small" data-action="ex-not-same" data-pair="${esc(same.id)}">They’re different</button></div></div>` : '';
+  return head + hint + (list.length ? exerciseListHtml(list)
     : `<div class="empty"><p>No exercises logged for ${esc(c.name)} yet.</p><p>Tap <strong>Today</strong> below to start.</p></div>`);
 }
 
@@ -1791,6 +1796,109 @@ async function viewPlan(id) {
 
 // ---------- Copy a workout to other clients ----------
 // Copies only the workout's name and its list of exercise names: never anyone's sets, reps or weights.
+
+// ---------- Rename an exercise, or merge it into another (names.js) ----------
+
+let renameData = null; // everything the open sheet needs: { clients, workouts, plans, drafts }
+
+async function openRenameSheet(name, to = '') {
+  const c = selectedClient();
+  if (!c) return;
+  const [workouts, plans, meta] = await Promise.all([db.getAll('workouts'), db.getAll('plans'), db.getAll('meta')]);
+  renameData = { clients: state.clients, workouts, plans, drafts: meta.filter((m) => String(m.key).startsWith('draft:')) };
+  const uses = (list) => list.some((x) => exerciseKey(x) === exerciseKey(name));
+  const others = state.clients.filter((x) => x.id !== c.id
+    && (workouts.some((w) => w.clientId === x.id && uses(w.exercises.map((e) => e.name))) || plans.some((p) => p.clientId === x.id && uses(p.exercises))));
+  closeOverlay();
+  overlayRoot.innerHTML = `<div class="backdrop" data-action="close-overlay"></div>
+    <form class="sheet set-sheet" role="dialog" aria-modal="true" aria-label="Rename or merge" data-form="ex-rename" data-name="${esc(name)}" data-id="${esc(c.id)}" novalidate>
+      <div class="row-between"><h2 class="no-margin">Rename or merge</h2>
+        <button type="button" class="btn ghost small" data-action="close-overlay">Cancel</button></div>
+      <label class="field"><span>New name for “${esc(name)}”</span>
+        <input type="text" name="to" value="${esc(to || name)}" maxlength="80" autocomplete="off" autocapitalize="words" enterkeyhint="done"></label>
+      <div class="suggestions" id="rename-list"></div>
+      ${others.length ? `<label class="row check-row"><input type="checkbox" name="all" value="1">
+        <span class="row-main"><span class="row-title">Also for ${others.length === 1 ? esc(others[0].name) : `${others.length} other clients`}</span></span></label>` : ''}
+      <p class="hint" id="rename-hint" aria-live="polite"></p>
+      <button type="submit" class="btn primary block">Rename</button>
+    </form>`;
+  document.body.classList.add('no-scroll');
+  updateRenameSheet(overlayRoot.querySelector('form'));
+}
+
+// What the sheet would do now. A name that exists (for this client first) is a merge, and keeps its spelling.
+function renamePlan(form) {
+  const { name: from, id } = form.dataset;
+  const typed = form.elements.to.value.trim().replace(/\s+/g, ' ');
+  const mine = renameData.workouts.filter((w) => w.clientId === id);
+  const names = [...mine.flatMap((w) => w.exercises.map((e) => e.name)), ...renameData.plans.filter((p) => p.clientId === id).flatMap((p) => p.exercises)];
+  const sameKey = exerciseKey(typed) === exerciseKey(from);
+  const existing = sameKey ? null : names.find((n) => exerciseKey(n) === exerciseKey(typed));
+  const to = existing ? existing.trim().replace(/\s+/g, ' ') : typed;
+  const ids = form.elements.all?.checked ? state.clients.map((c) => c.id) : [id];
+  return { from, to, ids, merge: !!existing, changed: !!to && to !== from };
+}
+
+function updateRenameSheet(form) {
+  const r = renamePlan(form);
+  const known = loggedExercises(renameData.workouts.filter((w) => w.clientId === form.dataset.id)).sort((a, b) => b.count - a.count).map((x) => x.name);
+  // Before anything is typed, offer the client's other exercises to merge into.
+  const found = suggestExercises(known, r.changed ? form.elements.to.value : '', { exclude: [r.from], limit: 6 }).slice(0, 6);
+  form.querySelector('#rename-list').innerHTML = found.filter((x) => exerciseKey(x.name) !== exerciseKey(r.to))
+    .map((x) => `<button type="button" class="suggest" data-action="rename-pick" data-name="${esc(x.name)}">${esc(x.name)}</button>`).join('');
+  const button = form.querySelector('[type=submit]');
+  button.textContent = r.merge ? 'Merge' : 'Rename';
+  button.disabled = !r.changed;
+  let hint = 'Type a new name, or pick an exercise to merge into.';
+  if (r.changed) {
+    const { workouts, plans } = renameExercise(renameData, r.ids, r.from, r.to, 0);
+    const what = [plural(new Set(workouts.map((w) => `${w.clientId} ${w.date}`)).size, 'session'), plans.length ? plural(plans.length, 'workout') : ''].filter(Boolean).join(' and ');
+    hint = r.merge ? `${what} will move into “${r.to}”. One history, one chart, one set of records.` : `Changes the name in ${what}.`;
+  }
+  form.querySelector('#rename-hint').textContent = hint;
+}
+
+async function saveRename(form) {
+  const r = renamePlan(form);
+  if (!r.changed) return;
+  // Fresh from storage: something may have been logged since the sheet opened.
+  const [clients, workouts, plans, meta] = await Promise.all(['clients', 'workouts', 'plans', 'meta'].map((s) => db.getAll(s)));
+  const before = { clients, workouts, plans, meta };
+  const after = renameExercise({ clients, workouts, plans, drafts: meta.filter((m) => String(m.key).startsWith('draft:')) }, r.ids, r.from, r.to, Date.now());
+  await db.putAcross(after);
+  if (rest && r.ids.includes(rest.clientId) && exerciseKey(rest.exercise) === exerciseKey(r.from)) { rest = { ...rest, exercise: r.to }; saveRest(); drawRestPill(); }
+  state.clients = await db.getAll('clients');
+  closeOverlay();
+  const planChanged = after.plans.some((p) => p.id === currentPlanId || location.hash.startsWith(`#/plan/${encodeURIComponent(p.id)}/`));
+  if (location.hash.startsWith('#/exercise/') || (planChanged && r.merge)) await go(`#/exercise/${encodeURIComponent(r.to)}`);
+  else await render();
+  const message = r.merge ? `Merged into ${r.to}` : `Renamed to ${r.to}`;
+  undoToast(message, () => undoRename(before, after, r));
+  await afterChange(`${message} · ${r.ids.length > 1 ? 'all clients' : clientName(r.ids[0])}`, r.ids.length > 1 ? null : r.ids[0]);
+}
+
+// Puts the old records back, but only if none of them changed since (e.g. a set logged meanwhile).
+async function undoRename(before, after, r) {
+  const old = { clients: [], workouts: [], plans: [], meta: [] };
+  for (const store of Object.keys(old)) {
+    const id = store === 'meta' ? 'key' : 'id';
+    const now = new Map((await db.getAll(store)).map((x) => [x[id], x]));
+    for (const rec of after[store]) {
+      if (JSON.stringify(now.get(rec[id])) !== JSON.stringify(rec)) {
+        toast('Something changed since. Use Settings → Undo a mistake');
+        return;
+      }
+      old[store].push(before[store].find((x) => x[id] === rec[id]));
+    }
+  }
+  await db.putAcross(old);
+  if (rest && r.ids.includes(rest.clientId) && rest.exercise === r.to && !r.merge) { rest = { ...rest, exercise: r.from }; saveRest(); drawRestPill(); }
+  state.clients = await db.getAll('clients');
+  if (location.hash.startsWith('#/exercise/')) await go(`#/exercise/${encodeURIComponent(r.from)}`);
+  else await render();
+  toast('Undone');
+  await afterChange(`Rename undone: ${r.from}`, r.ids.length > 1 ? null : r.ids[0]);
+}
 
 async function openCopyPlan(planId) {
   const plan = await db.get('plans', planId);
@@ -2024,13 +2132,14 @@ function compareCardHtml(cmp, today) {
     ['Volume', cmp.volume, (v) => `${whole(v)} ${u}`],
     [`${u} per rep`, cmp.perRep, (v) => fmtNum(v, 1)],
   ];
-  const fill = (ch) => (ch.now == null || !ch.before ? 0 : Math.max(4, Math.min(100, Math.round((ch.now / ch.before) * 100))));
+  const sets = cmp.partial; // still training: sets show how many are done, the rest compares set for set
+  const fill = (ch) => ch === cmp.sets && sets ? Math.round((sets.done / sets.all) * 100) : (ch.now == null || !ch.before ? 0 : Math.max(4, Math.min(100, Math.round((ch.now / ch.before) * 100))));
   return `<div class="card compare">
-    <div class="compare-head">Compared to previous <span class="compare-sub">${cmp.latestDate === today ? 'today' : esc(formatDateShort(cmp.latestDate))} vs ${esc(formatDateShort(cmp.previousDate))}</span></div>
+    <div class="compare-head">Compared to previous <span class="compare-sub">${cmp.partial ? (cmp.partial.done === 1 ? 'first set' : `first ${cmp.partial.done} sets`) : cmp.latestDate === today ? 'today' : esc(formatDateShort(cmp.latestDate))} vs ${esc(formatDateShort(cmp.previousDate))}</span></div>
     <div class="compare-grid">${rows.map(([label, ch, fmt]) => `<div class="compare-cell">
       <svg class="compare-bar${fill(ch) >= 100 ? ' full' : ''}" viewBox="0 0 6 100" preserveAspectRatio="none" aria-hidden="true"><rect x="0" y="${100 - fill(ch)}" width="6" height="${fill(ch)}"/></svg>
       <span class="compare-text"><span class="compare-line"><span class="compare-now">${ch.now == null ? '—' : esc(fmt(ch.now))}</span> <span class="compare-label">${esc(label)}</span></span>
-      ${changeHtml(ch, fmt)}</span>
+      ${ch === cmp.sets && sets ? `<span class="chg same">of ${sets.all} last time</span>` : changeHtml(ch, fmt)}</span>
     </div>`).join('')}</div>
   </div>`;
 }
@@ -2112,7 +2221,7 @@ function exTabsHtml(tab, name = "") {
 function setsTabHtml(c, sessions, name, today, rec) {
   const todayItems = exerciseSets(sessions, name, today);
   const history = exerciseHistory(sessions, name);
-  const cmp = compareLatest(history, state.unit);
+  const cmp = compareLatest(history, state.unit, today, !!sessionStatus(sessions, c.id, today, Date.now())?.live);
   const earlierDates = [...new Set(history.filter((h) => h.date < today).map((h) => h.date))];
   const dayBlock = (date, items, empty) => `<section class="xday">
       <a class="xday-head" href="#/day/${esc(date)}"><span>${esc(dayHeading(date, today))} <span aria-hidden="true">›</span></span>${rec.prDays.has(date) ? `<span class="pr-badge">${TROPHY} Volume</span>` : ''}</a>
@@ -2191,7 +2300,7 @@ async function viewExercise(rawName, ctx = null) {
   const backHref = ctx ? `#/plan/${encodeURIComponent(ctx.plan.id)}` : '#/progress/exercises';
   const sub = [c.name, ctx ? ctx.plan.name : '', ctx ? `${ctx.index + 1} of ${ctx.plan.exercises.length}` : ''].filter(Boolean).join(' · ');
 
-  const body = exTab.tab === 'chart' ? chartTabHtml(rec) : exTab.tab === 'records' ? recordsTabHtml(rec) : setsTabHtml(c, sessions, name, today, rec);
+  const body = exTab.tab === 'chart' ? chartTabHtml(rec) : exTab.tab === 'records' ? recordsTabHtml(rec) + (rec.days.length ? `<button class="btn secondary block" data-action="ex-rename" data-name="${esc(name)}">Rename or merge</button>` : '') : setsTabHtml(c, sessions, name, today, rec);
   const html = `<header class="navbar">
       <a class="nav-btn" href="${backHref}" data-action="nav-back" aria-label="Back">${ICONS.back}</a>
       <div class="nav-title"><h1 class="nav-name">${esc(name)}</h1><div class="nav-sub">${esc(sub)} · ${state.unit}</div></div>
@@ -3778,6 +3887,9 @@ const actions = {
   // Exercise history
   'add-set-open': (el) => openSetSheet({ mode: 'add', name: el.dataset.name }),
   'repeat-last': (el) => repeatLastSet(el.dataset.name),
+  'ex-rename': (el) => openRenameSheet(el.dataset.name, el.dataset.to),
+  'rename-pick': (el) => { const f = el.closest('form'); f.elements.to.value = el.dataset.name; updateRenameSheet(f); },
+  'ex-not-same': async (el) => { await db.setMeta('notSameExercise', [...await db.getMeta('notSameExercise', []), el.dataset.pair]); await render(); },
   'more-days': async () => { exTab.days += 20; await render(); },
   'toggle-note': (el) => { const open = el.classList.toggle('open'); el.setAttribute('aria-expanded', String(open)); },
   'sheet-step': (el) => sheetStep(el),
@@ -3835,7 +3947,7 @@ const actions = {
 const PLAN_ACTIONS = new Set(['plan-ex-add', 'plan-ex-move', 'plan-ex-remove', 'plan-save', 'plan-cancel', 'plan-delete']);
 const LOGGER_ACTIONS = new Set(['use-hint', 'add-exercise', 'remove-exercise', 'add-set', 'remove-set', 'step', 'save-workout', 'cancel-workout', 'delete-workout', 'discard-draft']);
 const SLOW_ACTIONS = new Set(['cloud-on', 'cloud-confirm', 'cloud-now', 'cloud-off', 'cloud-restore', 'cloud-pick', 'end-session', 'save-workout', 'delete-workout', 'delete-client', 'toggle-archive', 'export', 'undo-import', 'switch-client', 'delete-bodyweight', 'add-set-open', 'edit-set', 'delete-set', 'restore-snapshot',
-  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'client-swipe-delete', 'plan-copy', 'pack-new', 'pack-renew', 'pack-edit', 'pack-missed', 'pack-fix', 'pack-delete', 'pack-unmiss', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
+  'plan-move', 'plan-save', 'plan-delete', 'plan-cancel', 'client-swipe-delete', 'plan-copy', 'ex-rename', 'ex-not-same', 'pack-new', 'pack-renew', 'pack-edit', 'pack-missed', 'pack-fix', 'pack-delete', 'pack-unmiss', 'swipe-delete', 'swipe-repeat', 'toast-undo', 'repeat-last']);
 
 async function onClick(e) {
   // The click that ends a swipe is not a tap. A tap on an open row's set closes the row.
@@ -3879,6 +3991,8 @@ function onInput(e) {
     document.getElementById('plan-suggestions').innerHTML = planSuggestionsHtml(planEdit);
   } else if (el.id === 'day-search') {
     document.getElementById('day-suggestions').innerHTML = daySuggestionsHtml(dayKnown, el.value);
+  } else if (el.form?.dataset.form === 'ex-rename') {
+    updateRenameSheet(el.form);
   } else if (el.form?.dataset.form === 'pack') {
     if (el.name === 'left') el.dataset.touched = '1'; // typed by hand: no longer filled in for them
     updatePackSheet(el.form);
@@ -3933,6 +4047,7 @@ async function onSubmit(e) {
     else if (form.dataset.form === 'copy-plan') await copyPlan(form);
     else if (form.dataset.form === 'cloud-code') await submitCloudCode(form);
     else if (form.dataset.form === 'pack') await savePackSheet(form);
+    else if (form.dataset.form === 'ex-rename') await saveRename(form);
   } catch (err) {
     console.error(err);
     await alertDialog('Couldn’t save', `<p>${esc(err.message)}</p>`);

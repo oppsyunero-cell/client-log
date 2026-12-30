@@ -127,11 +127,15 @@ export function exerciseNumbers(entry, unit) {
 // Returns null if there aren't two to compare. For each number:
 //   { now, before, diff, pct (null if before was 0), dir: 'up' | 'down' | 'same' }
 // Higher is better for all four numbers.
-export function compareLatest(history, unit, today = todayStr()) {
+// `live` (still training today): today's sets so far are compared with the same number of sets last time,
+// so one set isn't held against a whole finished session. partial: { done, all } then, else null.
+export function compareLatest(history, unit, today = todayStr(), live = false) {
   const done = history.filter((h) => h.date <= today && h.sets.length);
   if (done.length < 2) return null;
   const a = exerciseNumbers(done[0], unit);
-  const b = exerciseNumbers(done[1], unit);
+  const partial = live && done[0].date === today && done[0].sets.length < done[1].sets.length
+    ? { done: done[0].sets.length, all: done[1].sets.length } : null;
+  const b = exerciseNumbers(partial ? { ...done[1], sets: done[1].sets.slice(0, partial.done) } : done[1], unit);
   const one = (now, before, decimals) => {
     if (now == null || before == null) return { now, before, diff: null, pct: null, dir: 'same' };
     const f = 10 ** decimals;
@@ -141,6 +145,7 @@ export function compareLatest(history, unit, today = todayStr()) {
   return {
     latestDate: done[0].date,
     previousDate: done[1].date,
+    partial,
     sets: one(a.sets, b.sets, 0),
     reps: one(a.reps, b.reps, 0),
     volume: one(a.volume, b.volume, 0),

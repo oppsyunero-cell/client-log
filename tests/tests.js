@@ -10,6 +10,7 @@ import {
 import { convert, fmtWeight, parseNumberInput } from '../js/units.js';
 import { isDateStr, relativeDate, foldText } from '../js/util.js';
 import { makeCode, readCode, keysFor, seal, unseal } from '../js/cloud.js';
+import { renameExercise, similarExercises } from '../js/names.js';
 import { packStatus, adjustFor, readCount, commonSizes, validPack } from '../js/packages.js';
 import {
   workoutVolume, groupByMonth, monthStats,
@@ -645,6 +646,56 @@ await test('All exercises and exercise history: newest first, grouped by name', 
   assertEqual(exerciseHistory(withFuture, 'Squat', '2026-12-06').map((x) => x.sessionId), ['b', 'a'], 'future session not in history');
   assert(!loggedExercises(withFuture, '2026-12-06').some((x) => x.name === 'Sprint'), 'future-only exercise not listed');
   assert(loggedExercises(withFuture, '2026-12-06').find((x) => x.name === 'Squat').count === 2, 'future session not counted');
+});
+
+await test('Compared to previous: during a session, set for set; whole sessions once it is over', () => {
+  const s = (reps, weight) => ({ reps, weight });
+  const h = [{ date: '2026-12-06', unit: 'kg', sets: [s(10, 50)] }, { date: '2026-12-01', unit: 'kg', sets: [s(10, 45), s(8, 50), s(6, 50)] }];
+  let c = compareLatest(h, 'kg', '2026-12-06', true);
+  assertEqual([c.partial, c.reps.diff, c.volume.pct, c.perRep.diff], [{ done: 1, all: 3 }, 0, 11, 5], 'set 1 against set 1');
+  c = compareLatest(h, 'kg', '2026-12-06', false);
+  assertEqual([c.partial, c.sets.diff], [null, -2], 'ended: whole session');
+  c = compareLatest([{ ...h[0], date: '2026-12-05' }, h[1]], 'kg', '2026-12-06', true);
+  assertEqual(c.partial, null, 'an earlier day is finished');
+  c = compareLatest([{ ...h[0], sets: [...h[1].sets, s(5, 50)] }, h[1]], 'kg', '2026-12-06', true);
+  assertEqual([c.partial, c.sets.diff], [null, 1], 'more sets than last time: all of them');
+});
+
+await test('Rename and merge: sessions, workouts, rest times and drafts together, nothing lost', () => {
+  const st = (at, reps) => ({ reps, weight: 50, at, note: `n${at}` });
+  const data = {
+    clients: [{ id: 'a', restByExercise: { 'back squats': 90, 'back squat': 120, row: 30 } }, { id: 'b', restByExercise: { 'back squats': 45 } }],
+    workouts: [
+      { id: 'w1', clientId: 'a', exercises: [{ name: 'Back Squat', sets: [st(1, 5), st(4, 8)] }, { name: 'Row', sets: [st(2, 6)] }, { name: 'back  squats', sets: [st(3, 7)] }] },
+      { id: 'w2', clientId: 'a', exercises: [{ name: 'Row', sets: [st(9, 1)] }] },
+      { id: 'w3', clientId: 'b', exercises: [{ name: 'Back Squats', sets: [st(5, 9)] }] },
+    ],
+    plans: [{ id: 'p1', clientId: 'a', exercises: ['Back Squats', 'Row', 'Back Squat'] }, { id: 'p2', clientId: 'b', exercises: ['Back Squats'] }],
+    drafts: [{ key: 'draft:a:w1', value: { date: 'x', exercises: [{ name: 'Back Squats', sets: [] }] } }],
+  };
+  const copy = JSON.stringify(data);
+  const r = renameExercise(data, ['a'], 'Back Squats', 'Back Squat', 77);
+  assertEqual(JSON.stringify(data), copy, 'originals not modified');
+  assertEqual(r.workouts.map((w) => w.id), ['w1'], 'only what changes, only this client');
+  assertEqual(r.workouts[0].exercises.map((e) => [e.name, e.sets.map((x) => x.reps)]), [['Back Squat', [5, 7, 8]], ['Row', [6]]], 'joined, sets in order of time');
+  assertEqual(r.workouts[0].exercises[0].sets[1], st(3, 7), 'a set keeps its weight, time and note');
+  assertEqual(r.plans.map((p) => p.exercises), [['Back Squat', 'Row']], 'not twice in a workout');
+  assertEqual(r.clients[0].restByExercise, { row: 30, 'back squat': 120 }, 'the kept exercise keeps its rest');
+  assertEqual(r.meta[0].value, { date: 'x', exercises: [{ name: 'Back Squat', sets: [] }] }, 'draft');
+  const all = renameExercise(data, ['a', 'b'], 'back squats', 'Pause Squat', 77);
+  assertEqual([all.workouts.length, all.plans.length, all.clients[1].restByExercise], [2, 2, { 'pause squat': 45 }], 'all clients');
+  const caps = renameExercise(data, ['a'], 'row', 'ROW', 77);
+  assertEqual([caps.workouts.length, caps.clients.length, caps.workouts[1].exercises[0].name], [2, 0, 'ROW'], 'capital letters only');
+});
+
+await test('Look-alike names are pointed out, different exercises are not', () => {
+  const pairs = (names, no) => similarExercises(names.map((name, i) => ({ name, key: exerciseKey(name), count: names.length - i })), no).map((p) => [p.other, p.keep]);
+  assertEqual(pairs(['Back Squat', 'Back Squats']), [['Back Squats', 'Back Squat']], 'plural');
+  for (const other of ['Back Sqaut', 'Back Squt', 'back-squat', 'Backsquat', 'Back Squatt']) assertEqual(pairs(['Back Squat', other]).length, 1, other);
+  assertEqual(pairs(['Incline Press', 'Decline Press', 'Leg Press', 'Leg Curl', 'Dip', 'Hip', 'Row 1', 'Row 2', 'Front Raise', 'Front Squat', 'Dumbbell Row', 'Barbell Row', 'Single Leg Press 1', 'Single Leg Press 2']), [], 'different exercises');
+  assertEqual(pairs(['Back Squat', 'Back Squats'], ['back squat|back squats']), [], 'told they are different');
+  const lib = similarExercises(EXERCISE_LIBRARY.map((name) => ({ name, key: exerciseKey(name), count: 1 })));
+  assertEqual(lib.map((p) => p.id), [], 'none in the built-in list');
 });
 
 await test('Compared to previous: sets, reps, volume, weight per rep with change and %', () => {
