@@ -33,7 +33,7 @@ import { EXERCISE_LIBRARY, suggestExercises, normalizeName } from './exercises.j
 import { packStatus, adjustFor, readCount, commonSizes, PACK_MAX } from './packages.js';
 import { PUSH_URL, VAPID_PUBLIC_KEY } from './push-config.js';
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.3.1';
 
 const main = document.getElementById('main');
 const clientSwitch = document.getElementById('client-switch');
@@ -77,7 +77,7 @@ let busy = false;        // stops double-taps from saving twice
 // It may even have taken over before this code ran: so the app also asks the service worker
 // which version it is, and if that isn't this one, shows the banner too.
 // APP_BUILD must match CACHE in sw.js (a test checks this): bump both together.
-const APP_BUILD = 'client-log-v39';
+const APP_BUILD = 'client-log-v40';
 if ('serviceWorker' in navigator) {
   const hadOldVersion = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
@@ -1534,7 +1534,7 @@ async function discardDraft() {
 async function deleteWorkout() {
   const L = logger;
   if (!(await confirmDialog('Delete this session?', `<p>The session from <strong>${esc(formatDate(L.existing.date))}</strong> will be deleted.</p>
-    <p class="small muted">If you change your mind, use Settings → Restore a snapshot.</p>`, 'Delete', true))) return;
+    <p class="small muted">If you change your mind, use Settings → Undo a mistake.</p>`, 'Delete', true))) return;
   L.saved = true;
   await db.del('workouts', L.existing.id);
   await db.delMeta(L.key);
@@ -1627,7 +1627,7 @@ async function saveBodyWeight(form) {
 
 async function deleteBodyWeight(id) {
   if (!(await confirmDialog('Delete this entry?', `<p>This body-weight entry will be deleted.</p>
-    <p class="small muted">If you change your mind, use Settings → Restore a snapshot.</p>`, 'Delete', true))) return;
+    <p class="small muted">If you change your mind, use Settings → Undo a mistake.</p>`, 'Delete', true))) return;
   const entry = await db.get('bodyweights', id);
   await db.del('bodyweights', id);
   toast('Entry deleted');
@@ -1980,7 +1980,7 @@ async function deletePlan() {
   if (!E.existing) return;
   const ok = await confirmDialog(`Delete “${E.existing.name}”?`,
     `<p>The workout <strong>${esc(E.existing.name)}</strong> will be deleted. Logged sessions are not affected.</p>
-     <p class="small muted">If you change your mind, use Settings → Restore a snapshot.</p>`, 'Delete', true);
+     <p class="small muted">If you change your mind, use Settings → Undo a mistake.</p>`, 'Delete', true);
   if (!ok) return;
   await db.del('plans', E.existing.id);
   planEdit = null;
@@ -2444,7 +2444,7 @@ async function deleteSet(form) {
   if (!c) return;
   const ref = { name: form.dataset.name, sessionId: form.dataset.session, ex: Number(form.dataset.ex), idx: Number(form.dataset.set) };
   if (!(await confirmDialog('Delete this set?', `<p>This set of <strong>${esc(ref.name)}</strong> will be deleted.</p>
-    <p class="small muted">If you change your mind, use Settings → Restore a snapshot.</p>`, 'Delete', true))) return;
+    <p class="small muted">If you change your mind, use Settings → Undo a mistake.</p>`, 'Delete', true))) return;
   const w = await findSetForChange(c, ref);
   if (!w) return;
   w.exercises[ref.ex].sets.splice(ref.idx, 1);
